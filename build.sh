@@ -39,4 +39,4 @@ ditto "$app" "$dest"
 "$lsregister" -f "$dest"
 
 echo "Installed $dest"
-codesign -dv "$dest" 2>&1 | grep -E '^(Identifier|Authority)=' | head -2
+codesign -dvv "$dest" 2>&1 | grep -E "^(Identifier|Authority)=" | head -2
