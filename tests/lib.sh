@@ -42,7 +42,11 @@ diag() { "$BIN" --diagnostics 2>/dev/null; }
 # jq over the diagnostics. Prints "" if the app does not answer.
 dq() { diag | jq -r "$1" 2>/dev/null; }
 
-send() { "$HARNESS" send "$SOCK" "$1"; }
+send() {
+  # build.sh removes build/, so make the harness again when it is missing.
+  [ -x "$HARNESS" ] || "$ROOT/tests/build-harness.sh" >/dev/null 2>&1
+  "$HARNESS" send "$SOCK" "$1"
+}
 
 # wait_for <seconds> <command...>: runs the command every 0.2 s until it succeeds.
 wait_for() {
