@@ -72,6 +72,14 @@ func isValidSocket(_ s: String) -> Bool {
   guard isSocketPathShape(s) else {
     return false
   }
+  // No links anywhere on the path: the folder checked must be the folder used (audit finding 6).
+  guard let real = realpath(s, nil) else {
+    return false
+  }
+  defer { free(real) }
+  guard String(cString: real) == s else {
+    return false
+  }
   let uid = getuid()
   var st = stat()
   guard lstat(s, &st) == 0, (st.st_mode & S_IFMT) == S_IFSOCK, st.st_uid == uid else {
@@ -99,7 +107,8 @@ func lookUpPane(socket: String, pane: String) -> PaneNames? {
   }
   // One field per line. Session names and pane titles can't hold a newline; the pane title
   // comes last, cut to 200 characters.
-  let format = "#{session_id}\n#{session_name}\n#{window_index}.#{pane_index}\n#{=200:pane_title}"
+  // Names are capped: any program with tmux access can set a huge one (audit finding 5).
+  let format = "#{session_id}\n#{=64:session_name}\n#{window_index}.#{pane_index}\n#{=200:pane_title}"
   let r = tmux(socket, ["display-message", "-p", "-t", pane, format])
   guard r.code == 0 else {
     log("tmux.display", ["pane": .s(pane), "code": .i(Int(r.code))], level: "warn")
@@ -110,9 +119,9 @@ func lookUpPane(socket: String, pane: String) -> PaneNames? {
     log("tmux.display", ["pane": .s(pane), "note": .s("odd answer")], level: "warn")
     return nil
   }
-  let session = parts[1]
+  let session = stripInvisible(parts[1])
   // The Claude name: the pane title without its leading glyph.
-  let raw = parts.count == 4 ? parts[3] : ""
+  let raw = stripInvisible(parts.count == 4 ? parts[3] : "")
   let name = raw.drop { !$0.isLetter && !$0.isNumber }.trimmingCharacters(in: .whitespaces)
   let title = name.isEmpty || name == "Claude Code" ? session : name
   return PaneNames(sessionId: parts[0], sessionName: session, place: parts[2], title: title)

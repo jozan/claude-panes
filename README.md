@@ -45,7 +45,10 @@ One binary, several modes:
 | no arguments | login, the hook client, macOS for a click | the menu bar app (one copy only) |
 
 The socket is `~/Library/Application Support/Claude Panes/panes.sock` (mode 0600). The app
-only talks to a peer that runs as you and is signed like the app itself. Protocol v1 is
+answers only a peer that runs as you and is signed like the app itself, checked when it
+connects and again when its message is in. This is defence in depth, not a wall: any program
+running as you can run the app's own signed binary (`claude-panes hook ...`) and so send any
+message. The worst it can do is post or clear alerts and read the diagnostics. Protocol v1 is
 described at the top of `Sources/Protocol.swift`.
 
 For `UserPromptSubmit`, the hook client waits for the prompt's line in the transcript and
@@ -80,27 +83,27 @@ Files:
    ```json
    "Notification": [
      { "matcher": "", "hooks": [ { "type": "command",
-       "command": "/Users/johan.ruokangas/.claude/hooks/notify-pane.sh 2>/dev/null || true",
+       "command": "/Users/johan.ruokangas/.claude/hooks/notify-pane.sh >/dev/null 2>&1 || true",
        "async": true } ] }
    ],
    "UserPromptSubmit": [
      { "hooks": [ { "type": "command",
-       "command": "/Users/johan.ruokangas/.claude/hooks/clear-pane.sh 2>/dev/null || true",
+       "command": "/Users/johan.ruokangas/.claude/hooks/clear-pane.sh >/dev/null 2>&1 || true",
        "async": true } ] }
    ],
    "PermissionRequest": [
      { "matcher": "", "hooks": [ { "type": "command",
-       "command": "/Users/johan.ruokangas/.claude/hooks/permission-pane.sh 2>/dev/null || true",
+       "command": "/Users/johan.ruokangas/.claude/hooks/permission-pane.sh >/dev/null 2>&1 || true",
        "async": true } ] }
    ],
    "PostToolUse": [
      { "matcher": "", "hooks": [ { "type": "command",
-       "command": "/Users/johan.ruokangas/.claude/hooks/tool-done-pane.sh 2>/dev/null || true",
+       "command": "/Users/johan.ruokangas/.claude/hooks/tool-done-pane.sh >/dev/null 2>&1 || true",
        "async": true } ] }
    ],
    "PostToolUseFailure": [
      { "matcher": "", "hooks": [ { "type": "command",
-       "command": "/Users/johan.ruokangas/.claude/hooks/tool-done-pane.sh 2>/dev/null || true",
+       "command": "/Users/johan.ruokangas/.claude/hooks/tool-done-pane.sh >/dev/null 2>&1 || true",
        "async": true } ] }
    ]
    ```
@@ -109,7 +112,8 @@ Files:
    approved it is finished too, and fires only `PostToolUseFailure`.
 
    A `PermissionRequest` hook that prints nothing and exits 0 makes no decision, so the prompt
-   shows as usual. Other entries for the same events (such as `longrun`) stay as they are.
+   shows as usual. `>/dev/null` makes sure of that: nothing a hook prints can be read as a
+   decision. Other entries for the same events (such as `longrun`) stay as they are.
 
 ## Rebuild, and keeping it working
 
@@ -124,15 +128,16 @@ After a macOS, Ghostty, tmux or AeroSpace update: `./test.sh`, then B13, B14 and
 
 ## Tests
 
-`./test.sh` runs everything automated and exits 1 on a fail. `./test.sh --offline` runs only
+`./test.sh` runs everything automated and exits 1 on a fail. It deletes `build/harness` at the
+end: the harness is signed like the app, so it passes the app's peer check. `./test.sh --offline` runs only
 the parser and client cases. The rest talk to the installed app: they post a few short-lived
 test alerts (throwaway tmux servers `cpt-*`), restart the app, and open the history window
 once.
 
 | Test | What |
 |---|---|
-| `tests/harness` parser, client, server | protocol v1 cases (R3 bad UTF-8, NUL, lone surrogate), cleaning, key hashes (R9), v1 calls, menu columns (R11), hook messages answered while the main thread is blocked (R13) |
-| `tests/live.sh` | every parser case over the socket, socket abuse (R1 SIGPIPE, R2 bursts, R4 diag), a foreign peer refused |
+| `tests/harness` parser, client, server | protocol v1 cases (R3 bad UTF-8, NUL, lone surrogate), cleaning, key hashes (R9), v1 calls, menu columns (R11), hook messages answered while the main thread is blocked (R13), no CPU spin and a 5 s answer limit (R15), invisible characters and huge names (R18), numbers JSON can't hold (R17) |
+| `tests/live.sh` | every parser case over the socket, socket abuse (R1 SIGPIPE, R2 bursts, R4 diag), a foreign peer refused, a slow reader can't stall others (R16) |
 | `tests/clear-rules.sh` | names, replace, prompt clears, v1 calls through a second copy |
 | `tests/r5-visible.sh` | the app started by the client is not hidden; the history window shows |
 | `tests/r6-locked-store.sh` | a locked store does not slow the main thread |
@@ -141,7 +146,11 @@ once.
 | `tests/r9-tool-done.sh` | the exact tool call clears; others and denies do not |
 | `tests/r10-quit.sh` | SIGTERM quits at once, also with a locked store; a clear takes an unknown alert off the screen |
 | `tests/r12-pause-replace.sh` | during a pause, a newer alert takes the old one off the screen |
+| `tests/r14-peer-handover.sh` | a socket handed to a signed child for the peer check is refused |
+| `tests/r17-bad-settings.sh` | an infinite time scale or a pause from the command line can't crash or stall the app |
+| `tests/r19-socket-link.sh` | a tmux socket reached through a linked folder is not used |
 | `tests/recovery.sh` | kill -9 and a stale socket, second copy, hung tmux, corrupt store |
+| `tests/static.sh` | the signing requirement (Apple anchor, team ID), hook commands, name caps, no raw store errors in the log |
 | `tests/no-text.sh` | no message text or titles in the log or diagnostics |
 
 Rule: every bug a test finds gets a test here that stays.

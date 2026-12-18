@@ -53,7 +53,7 @@ func signatureCheck() -> (ok: Bool, ends: Date?) {
   var code: SecStaticCode?
   var req: SecRequirement?
   guard SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &code) == errSecSuccess, let code,
-    SecRequirementCreateWithString("certificate leaf[subject.CN] = \"\(signerName)\"" as CFString, [], &req)
+    SecRequirementCreateWithString(signerRequirement as CFString, [], &req)
       == errSecSuccess, let req
   else {
     return (false, nil)

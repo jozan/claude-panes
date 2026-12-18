@@ -77,4 +77,22 @@ check "permission replaces idle and keeps the tool" Bash "$(alert_field "$S|$P" 
 done_ Bash "$BASH_IN"
 wait_for 3 is_closed "$S|$P"
 check "and the approval clears it" "cleared: you answered (tool done)" "$(ended_reason "$S|$P")"
+# A big tool input (a 2 MB Write) and a big tool output (3 MB): over the old 1 MB limit the hook
+# dropped them and the alert stayed (audit finding 7).
+clear_key "$S" "$P"
+python3 -I - "$SCRATCH" <<'PY'
+import json, sys
+inp = {"file_path": "/tmp/x", "content": "MSGMARK " + "y" * 2_000_000}
+open(sys.argv[1] + "/r9-perm.json", "w").write(json.dumps({"tool_name": "Write", "tool_input": inp}))
+done = {"tool_name": "Write", "tool_input": inp, "tool_response": {"stdout": "MSGMARK " + "z" * 3_000_000}}
+open(sys.argv[1] + "/r9-done.json", "w").write(json.dumps(done))
+PY
+TMUX="$S,1,0" TMUX_PANE="$P" "$BIN" hook permission <"$SCRATCH/r9-perm.json"
+hook notify "$S" "$P" '{"message":"Claude needs your permission","notification_type":"permission_prompt"}'
+wait_for 5 test "$(alert_field "$S|$P" tool)" == Write
+check "a 2 MB permission request is read" Write "$(alert_field "$S|$P" tool)"
+TMUX="$S,1,0" TMUX_PANE="$P" "$BIN" hook tool-done <"$SCRATCH/r9-done.json"
+wait_for 3 is_closed "$S|$P"
+check "a 3 MB tool-done clears it" none "$(alert_field "$S|$P" kind)"
+rm -f "$SCRATCH/r9-perm.json" "$SCRATCH/r9-done.json"
 finish

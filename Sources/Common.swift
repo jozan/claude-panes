@@ -6,6 +6,11 @@ let appName = "Claude Panes"
 let tmuxPath = "/opt/homebrew/bin/tmux"
 let ghosttyId = "com.mitchellh.ghostty"
 let signerName = "Apple Development: johan@latehours.net (7H9RFA6Y9K)"
+let signerTeam = "A3V562R336"  // the team ID (the certificate's OU), not the ID in its name
+/// The app must be signed by Johan's personal certificate, issued by Apple: the name alone would
+/// also match a self-signed certificate with that name (audit finding 8).
+let signerRequirement =
+  "anchor apple generic and certificate leaf[subject.CN] = \"\(signerName)\" and certificate leaf[subject.OU] = \"\(signerTeam)\""
 let supportDir = NSHomeDirectory() + "/Library/Application Support/Claude Panes"
 let socketPath = supportDir + "/panes.sock"
 let lockPath = supportDir + "/app.lock"

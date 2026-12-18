@@ -71,5 +71,19 @@ run_case "transcript outside projects" typed '' stays "$SCRATCH/../../etc/x.json
 line=$(hook_line "$before" prompt "$P")
 echo "$line" | grep -q '"note":"bad transcript path"' && pass "outside path: refused" || fail "outside path ($line)"
 
+# A FIFO named *.jsonl under projects: the hook must not wait on it forever (audit suspicion).
+mkfifo "$PROJ/fifo.jsonl"
+before=$(log_lines)
+printf '{"transcript_path":"%s","prompt_id":"0000-f1f0"}' "$PROJ/fifo.jsonl" | TMUX="$S,1,0" TMUX_PANE="$P" "$BIN" hook prompt &
+hp=$!
+if wait_for 6 bash -c "! kill -0 $hp 2>/dev/null"; then
+  pass "a FIFO transcript: the hook ends"
+else
+  fail "a FIFO transcript: the hook still waits after 6 s"
+  kill -9 $hp
+fi
+line=$(hook_line "$before" prompt "$P")
+echo "$line" | grep -q '"sent":false' && pass "a FIFO transcript: nothing sent" || fail "a FIFO transcript ($line)"
+
 clear_key "$S" "$P"
 finish

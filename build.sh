@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 identity="Apple Development: johan@latehours.net"
 # The full certificate name. After signing, the build checks the app has exactly this signer.
 cert_name="$identity (7H9RFA6Y9K)"
+team_id=A3V562R336  # the team ID (the certificate's OU), not the ID in its name
 app="build/Claude Panes.app"
 dest="$HOME/Applications/Claude Panes.app"
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
@@ -35,7 +36,8 @@ done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
 
 codesign --force -s "$identity" "$app"
-codesign --verify --strict -R "=certificate leaf[subject.CN] = \"$cert_name\"" "$app"
+# Apple's anchor and the team ID too: a self-signed certificate with the same name must not pass.
+codesign --verify --strict -R "=anchor apple generic and certificate leaf[subject.CN] = \"$cert_name\" and certificate leaf[subject.OU] = \"$team_id\"" "$app"
 
 # Quit the running copy (v1 or v2) before replacing it. Send it nothing: SIGTERM only.
 binary="$dest/Contents/MacOS/claude-panes"

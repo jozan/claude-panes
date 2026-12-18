@@ -4,7 +4,8 @@
 //   harness live <socket>         the parser cases plus socket abuse, against the running app
 //   harness pingloop <socket> <s> pings for <s> seconds; prints the slowest
 //   harness send <socket> <json>  sends one request; prints the answer
-//   harness server                a server in the harness with a blocked main thread (R13)
+//   harness server                a server in the harness with a blocked main thread (R13, R15)
+//   harness hold <socket> <n> <s>  holds n silent connections for s seconds (R14)
 // Every case has its expected result. Prints one line per case and a total. Exit 1 on a fail.
 
 import Foundation
@@ -198,6 +199,22 @@ func clientRun() {
   report("hashes: 100 keys cut to 64", "64", "\(toolKeyHashes(many).count)")
   report("hashes: number 1 vs string \"1\"", "no match", sub(jsonObject(#"{"a":1}"#), jsonObject(#"{"a":"1"}"#)))
 
+  // R18 (audit finding 5): bidi and zero-width characters go; a huge name fits fast.
+  report("R18 cleanMessage drops bidi and zero-width", "ab cd", cleanMessage("a\u{202E}b \u{200B}c\u{2066}d"))
+  report("R18 stripInvisible keeps other text", "Ärger 🙂", stripInvisible("\u{FEFF}Ärger 🙂\u{200F}"))
+  let huge = String(repeating: "x", count: 60_000)
+  let t0 = Date()
+  let fitted = menuColumns(first: huge, second: "1.0", third: huge, right: "1 min")
+  let fitMs = Date().timeIntervalSince(t0) * 1000
+  report("R18 a 60 KB name fits in under 50 ms", "ok", fitMs < 50 && fitted[0].0.count < 100 ? "ok" : String(format: "%.0f ms", fitMs))
+
+  // R17 (audit finding 4): no crash on numbers JSON can't hold.
+  report("R17 hashes of -1e400 (read as -inf)", "1", "\(toolKeyHashes(jsonObject(#"{"a":-1e400}"#)).count)")
+  report("R17 log value inf is text", "inf", (LogValue.d(.infinity).json as? String) ?? "number")
+  report("R17 log value nan is text", "nan", (LogValue.d(.nan).json as? String) ?? "number")
+  log("harness.r17", ["v": .d(-.infinity)])
+  report("R17 logging -inf does not crash", "ok", "ok")
+
   // Frames from the client always parse.
   let reqs: [Request] = [
     .ping, .diag,
@@ -269,13 +286,13 @@ func clientRun() {
 // MARK: - Live
 
 /// Sends bytes in one write, reads the answer line (3 s limit).
-func exchange(_ path: String, _ bytes: Data, closeWrite: Bool = false) -> String {
+func exchange(_ path: String, _ bytes: Data, closeWrite: Bool = false, timeout: Int = 3) -> String {
   let fd = connectSocket(path)
   if fd < 0 {
     return "connect-errno-\(-fd)"
   }
   defer { close(fd) }
-  var tv = timeval(tv_sec: 3, tv_usec: 0)
+  var tv = timeval(tv_sec: timeout, tv_usec: 0)
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
   var off = 0
@@ -481,6 +498,38 @@ func liveRun(_ path: String) {
     seq += 1
   }
   report("300 pings in a row", "300", "\(seq)", String(format: "%.2f ms each", Date().timeIntervalSince(t0) * 1000 / 300))
+  // R16 (audit finding 3): a client that reads a diag answer very slowly can't hold the
+  // socket queue: other clients are answered within about 1 s.
+  let slow = connectSocket(path)
+  var small: Int32 = 1024
+  setsockopt(slow, SOL_SOCKET, SO_RCVBUF, &small, socklen_t(MemoryLayout<Int32>.size))
+  let diagFrame = Data("{\"v\":1,\"op\":\"diag\"}\n".utf8)
+  _ = diagFrame.withUnsafeBytes { send(slow, $0.baseAddress, diagFrame.count, 0) }
+  var slowRead = 0
+  let slowDone = DispatchSemaphore(value: 0)
+  Thread.detachNewThread {
+    var b = [UInt8](repeating: 0, count: 100)
+    let end = Date().addingTimeInterval(4)
+    while Date() < end {
+      let n = recv(slow, &b, b.count, 0)
+      if n <= 0 { break }
+      slowRead += n
+      usleep(100_000)
+    }
+    close(slow)
+    slowDone.signal()
+  }
+  usleep(300_000)
+  var worstPing = 0.0
+  for _ in 0..<10 {
+    let t = Date()
+    _ = exchange(path, pingFrame)
+    worstPing = max(worstPing, Date().timeIntervalSince(t) * 1000)
+    usleep(200_000)
+  }
+  slowDone.wait()
+  report("R16 slow diag reader: pings still fast", "ok", worstPing < 1500 ? "ok" : String(format: "%.0f ms", worstPing),
+    String(format: "(slowest %.0f ms, slow reader got %d bytes)", worstPing, slowRead))
   // Clean up: the notify cases left alerts for the fake socket's panes.
   for p in panes.sorted() {
     let frame = makeFrame(.prompt(socket: fakeSocket, pane: p))!
@@ -489,8 +538,10 @@ func liveRun(_ path: String) {
   report("app alive at the end", "ok", alive(path) ? "ok" : "dead")
 }
 
-/// R13 (found in B15): a hook message is answered while the main thread is blocked. A server in
-/// this process; its handler blocks the main thread for 4 s on the first notify.
+/// A server in this process whose handler blocks the main thread for 6 s on the first notify.
+/// R13 (found in B15): hook messages are answered while the main thread is blocked.
+/// R15 (audit finding 2): a ping waiting on the main thread does not spin the CPU after its
+/// client left, and is answered "timeout" after 5 s.
 func blockedMainRun() {
   print("== server with a blocked main thread")
   let path = NSTemporaryDirectory() + "cp-r13-\(getpid()).sock"
@@ -500,7 +551,7 @@ func blockedMainRun() {
     onRequest: { r, answer in
       if case .notify = r, !blocked {
         blocked = true
-        Thread.sleep(forTimeInterval: 4)
+        Thread.sleep(forTimeInterval: 6)
       }
       answer(nil, nil)
     }, onResult: { _ in })
@@ -512,6 +563,11 @@ func blockedMainRun() {
   }
   let notify = makeFrame(.notify(socket: sock, pane: "%1", kind: "idle_prompt", message: "m"))!
   let prompt = makeFrame(.prompt(socket: sock, pane: "%1"))!
+  func cpu() -> Double {
+    var ru = rusage()
+    getrusage(RUSAGE_SELF, &ru)
+    return Double(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) + Double(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1e6
+  }
   Thread.detachNewThread {
     var t = Date()
     let a = answerCode(exchange(path, notify))
@@ -520,19 +576,34 @@ func blockedMainRun() {
     t = Date()
     let b = answerCode(exchange(path, prompt))
     let ms2 = Int(Date().timeIntervalSince(t) * 1000)
+    // A ping whose client leaves after 0.2 s, while the main thread is blocked.
+    let f = connectSocket(path)
+    _ = pingFrame.withUnsafeBytes { send(f, $0.baseAddress, pingFrame.count, 0) }
+    usleep(200_000)
+    close(f)
+    let cpu0 = cpu()
     t = Date()
-    let c = answerCode(exchange(path, pingFrame))
+    let c = answerCode(exchange(path, pingFrame, timeout: 10))
     let ms3 = Int(Date().timeIntervalSince(t) * 1000)
+    let spent = cpu() - cpu0
     DispatchQueue.main.async {
       report("R13 notify answered at once", "ok", a == "ok" && ms1 < 500 ? "ok" : "\(a) \(ms1) ms")
       report("R13 prompt answered while main is blocked", "ok", b == "ok" && ms2 < 500 ? "ok" : "\(b) \(ms2) ms")
-      report("R13 ping waits for the main thread", "waited", ms3 > 2000 ? "waited" : "\(c) \(ms3) ms")
+      report("R15 ping waits, then gets timeout at 5 s", "timeout", c == "timeout" && ms3 > 4500 && ms3 < 6000 ? "timeout" : "\(c) \(ms3) ms")
+      report("R15 no CPU spin while it waits", "ok", spent < 0.5 ? "ok" : String(format: "%.2f s CPU", spent))
       unlink(path)
       print("== \(fails == 0 ? "all passed" : "\(fails) failed")")
       exit(fails == 0 ? 0 : 1)
     }
   }
   RunLoop.main.run()
+}
+
+/// Opens `n` connections and sends nothing for `seconds`: they hold the app's 16 slots. R14.
+func hold(_ path: String, _ n: Int, _ seconds: Double) {
+  let fds = (0..<n).map { _ in connectSocket(path) }
+  usleep(useconds_t(seconds * 1_000_000))
+  fds.filter { $0 >= 0 }.forEach { close($0) }
 }
 
 /// Pings for `seconds`; prints the count, the slowest and the failures. Used by R6.
@@ -558,6 +629,9 @@ if a.count >= 2 && a[1] == "parser" {
   parserRun()
 } else if a.count >= 2 && a[1] == "client" {
   clientRun()
+} else if a.count >= 5 && a[1] == "hold" {
+  hold(a[2], Int(a[3]) ?? 16, Double(a[4]) ?? 2)
+  exit(0)
 } else if a.count >= 2 && a[1] == "server" {
   blockedMainRun()
 } else if a.count >= 3 && a[1] == "live" {

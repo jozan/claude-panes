@@ -18,6 +18,8 @@ TMUX_BIN=/opt/homebrew/bin/tmux
 SCRATCH="${CP_TEST_SCRATCH:-${TMPDIR:-/private/tmp}/claude-panes-tests}"
 mkdir -p "$SCRATCH"
 chmod 700 "$SCRATCH"
+# The app refuses a tmux socket path with a link in it, and /var is a link to /private/var.
+SCRATCH=$(realpath "$SCRATCH")
 
 FAILS=0
 TEST_NAME="${TEST_NAME:-$(basename "$0" .sh)}"

@@ -319,7 +319,7 @@ func makeFrame(_ r: Request) -> Data? {
 /// character boundary.
 func cleanMessage(_ s: String) -> String {
   var out = String.UnicodeScalarView()
-  for u in s.unicodeScalars {
+  for u in s.unicodeScalars where !isInvisible(u) {
     out.append(u != "\n" && u != "\t" && isControl(u) ? " " : u)
   }
   var text = String(out)
@@ -327,6 +327,22 @@ func cleanMessage(_ s: String) -> String {
     text.removeLast()
   }
   return text
+}
+
+/// Bidi controls and zero-width characters: they can make shown text read differently from
+/// what it is (audit finding 5).
+func isInvisible(_ u: Unicode.Scalar) -> Bool {
+  switch u.value {
+  case 0x061C, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x2064, 0x2066...0x2069, 0xFEFF: return true
+  default: return false
+  }
+}
+
+/// `s` without bidi controls and zero-width characters.
+func stripInvisible(_ s: String) -> String {
+  var out = String.UnicodeScalarView()
+  out.append(contentsOf: s.unicodeScalars.filter { !isInvisible($0) })
+  return String(out)
 }
 
 /// The notification type if it has the allowed shape, else "other".
@@ -358,7 +374,12 @@ private func sha256Hex(_ data: Data) -> String {
 /// The value as JSON with sorted keys. `.fragmentsAllowed`: a bare string or number must not
 /// raise an exception.
 private func sortedJSON(_ value: Any) -> Data {
-  (try? JSONSerialization.data(
+  // JSONSerialization raises an exception (it does not throw) for inf or nan, and the parser
+  // reads -1e400 as -inf (audit finding 4). Check first.
+  guard JSONSerialization.isValidJSONObject([value]) else {
+    return Data("invalid".utf8)
+  }
+  return (try? JSONSerialization.data(
     withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed, .withoutEscapingSlashes]))
     ?? Data("null".utf8)
 }

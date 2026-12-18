@@ -16,6 +16,8 @@ func textWidth(_ s: String, _ font: NSFont) -> CGFloat {
 
 /// `s`, or as much of it as fits in `width` points, ending in "…".
 func fit(_ s: String, width: CGFloat, font: NSFont) -> String {
+  // No column holds 200 characters: cut first, so a huge name costs nothing (audit finding 5).
+  let s = s.count > 200 ? String(s.prefix(200)) : s
   if textWidth(s, font) <= width {
     return s
   }

@@ -10,6 +10,13 @@ struct PendingPermission {
   let keys: Set<String>
 }
 
+/// A number from the app's saved defaults only. `UserDefaults.standard` would also take one
+/// from the launch arguments (`open --args -pauseUntil 1e300`; audit finding 4).
+func savedDefault(_ key: String) -> Double? {
+  let domain = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]
+  return (domain[key] as? NSNumber)?.doubleValue
+}
+
 struct Check {
   let name: String
   let red: Bool
@@ -32,8 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   let startedAt = Date()
   /// Test-only: minutes pass this many times faster (snooze, pause, ages). Default 1.
   let timeScale: Double = {
-    let v = UserDefaults.standard.double(forKey: "debugTimeScale")
-    return v > 0 ? v : 1
+    let v = savedDefault("debugTimeScale") ?? 1
+    return v.isFinite ? min(max(v, 1), 3600) : 1
   }()
 
   var store: Store!
@@ -92,12 +99,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     self.showHistoryAtStart = showHistory
   }
 
-  var pauseUntil: Date? {
-    get {
-      let t = UserDefaults.standard.double(forKey: "pauseUntil")
-      return t > 0 ? Date(timeIntervalSince1970: t) : nil
+  /// The pause end, kept in memory and saved. Read once at start, from the saved defaults only.
+  lazy var pauseEnd: Date? = {
+    guard let t = savedDefault("pauseUntil"), t.isFinite, t > 0 else {
+      return nil
     }
-    set { UserDefaults.standard.set(newValue?.timeIntervalSince1970 ?? 0, forKey: "pauseUntil") }
+    // Never longer than one pause from now (audit finding 4: a huge value crashed the menu).
+    let latest = Date().addingTimeInterval(seconds(minutes: pauseMinutes))
+    return min(Date(timeIntervalSince1970: t), latest)
+  }()
+
+  var pauseUntil: Date? {
+    get { pauseEnd }
+    set {
+      pauseEnd = newValue
+      UserDefaults.standard.set(newValue?.timeIntervalSince1970 ?? 0, forKey: "pauseUntil")
+    }
   }
 
   var isPaused: Bool { (pauseUntil ?? .distantPast) > Date() }
@@ -338,7 +355,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     var a = AlertRecord(
       id: UUID(), key: key, socket: socket, pane: pane, sessionId: names?.sessionId ?? "",
       sessionName: names?.sessionName ?? "", place: names?.place ?? "", title: names?.title ?? "Claude",
-      kind: kind, tool: nil, message: message, postedAt: received, snoozedUntil: nil, snoozeCount: 0,
+      kind: kind, tool: nil, message: stripInvisible(message), postedAt: received, snoozedUntil: nil,
+      snoozeCount: 0,
       delivered: false, endedAt: nil, endReason: nil)
     if clearedMeanwhile {
       // The pane was cleared after this alert came in but before tmux named it.

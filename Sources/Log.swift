@@ -19,7 +19,8 @@ enum LogValue {
     case .s(let v): return v
     case .i(let v): return v
     case .b(let v): return v
-    case .d(let v): return (v * 1000).rounded() / 1000
+    // JSONSerialization raises an exception for inf and nan: write those as text.
+    case .d(let v): return v.isFinite ? (v * 1000).rounded() / 1000 : String(v)
     case .list(let v): return v
     }
   }

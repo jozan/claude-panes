@@ -5,6 +5,9 @@ import Security
 
 let maxConnections = 16
 let requestDeadline = 1.0  // seconds from accept to a full frame
+let replyDeadline = 1.0  // seconds to write one answer line
+let mainDeadline = 5.0  // seconds the main thread has to answer a ping or diag
+let clientWait = 10.0  // seconds a client waits for the answer (all hooks are async)
 
 /// One result per connection, for the log.
 struct ConnResult {
@@ -120,24 +123,30 @@ final class SocketServer {
     }
   }
 
-  /// Writes the answer line. Blocking with a 1 s limit, so a long diag answer goes out whole.
+  /// Writes the answer line, non-blocking, with one time limit for the whole line (1 s), so a
+  /// slow reader can't hold the socket queue (audit finding 3).
   private func reply(_ fd: Int32, _ error: String?, _ data: Data? = nil) {
     var line = Data(error == nil ? "{\"ok\":true".utf8 : "{\"ok\":false,\"error\":\"\(error!)\"".utf8)
     if let data {
       line += Data(",\"data\":".utf8) + data
     }
     line += Data("}\n".utf8)
-    _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
-    var tv = timeval(tv_sec: 1, tv_usec: 0)
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+    _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+    let end = Date().addingTimeInterval(replyDeadline)
     line.withUnsafeBytes { buf in
       var off = 0
       while off < buf.count {
         let n = send(fd, buf.baseAddress! + off, buf.count - off, 0)
-        if n <= 0 {
+        if n > 0 {
+          off += n
+          continue
+        }
+        let left = end.timeIntervalSinceNow
+        guard n < 0, errno == EAGAIN, left > 0 else {
           return
         }
-        off += n
+        var p = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        _ = poll(&p, 1, Int32(left * 1000) + 1)
       }
     }
   }
@@ -157,7 +166,7 @@ final class SocketServer {
       done("", "peer-uid")
       return
     }
-    guard let req = peerRequirement, peerMatches(fd, req) else {
+    guard let req = peerRequirement, let token = peerToken(fd), peerMatches(token, req) else {
       reply(fd, ProtocolError.peerSigner.rawValue)
       close(fd)
       done("", ProtocolError.peerSigner.rawValue)
@@ -166,15 +175,25 @@ final class SocketServer {
     _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
     openCount += 1
     var buf = Data()
-    var finished = false
+    var finished = false  // the frame is in, or the connection failed
+    var suspended = false
+    var answered = false
     let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+    /// Closes the connection. Once only; on the socket queue.
+    func finish() {
+      if suspended {
+        suspended = false
+        src.resume()
+      }
+      src.cancel()
+    }
     let deadline = DispatchWorkItem { [weak self] in
       guard let self, !finished else {
         return
       }
       finished = true
       self.reply(fd, ProtocolError.timeout.rawValue)
-      src.cancel()
+      finish()
       done("", ProtocolError.timeout.rawValue)
     }
     src.setCancelHandler { [weak self] in
@@ -192,7 +211,7 @@ final class SocketServer {
         if let e {
           self.reply(fd, e.rawValue)
         }
-        src.cancel()
+        finish()
         done("", e?.rawValue ?? "read-error")
       }
       while true {
@@ -220,28 +239,56 @@ final class SocketServer {
       }
       finished = true
       deadline.cancel()
+      // Stop reading: an armed source on a socket nobody reads fires without end (audit
+      // finding 2: 100% CPU while a ping or diag waited for the main thread).
+      src.suspend()
+      suspended = true
+      // The peer again, now that the frame is in: the same process as at accept, still signed
+      // like us. At accept the socket may have been in another process's hands (audit finding 1).
+      guard let now = self.peerToken(fd), sameProcess(now, token), self.peerMatches(now, req) else {
+        self.reply(fd, ProtocolError.peerSigner.rawValue)
+        finish()
+        done("", ProtocolError.peerSigner.rawValue)
+        return
+      }
       switch parseFrame(buf) {
       case .failure(let e):
         self.reply(fd, e.rawValue)
-        src.cancel()
+        finish()
         done("", e.rawValue)
       case .success(let req) where req.answeredOnReceipt:
         // Answer now; the work runs on the main queue after, in arrival order. A hook must never
         // wait on the main thread (found in B15: a first Apple Event blocked it for 4.8 s,
         // longer than the client waits).
         self.reply(fd, nil)
-        src.cancel()
+        finish()
         done(req.op, "ok")
         DispatchQueue.main.async {
           self.onRequest(req) { _, _ in }
         }
       case .success(let req):
         // ping and diag: act on the main queue, then answer, so they show whether it is free.
+        // If the main thread does not answer in time, answer "timeout" (audit finding 2).
+        let late = DispatchWorkItem {
+          guard !answered else {
+            return
+          }
+          answered = true
+          self.reply(fd, ProtocolError.timeout.rawValue)
+          finish()
+          done(req.op, ProtocolError.timeout.rawValue)
+        }
+        self.queue.asyncAfter(deadline: .now() + mainDeadline, execute: late)
         DispatchQueue.main.async {
           self.onRequest(req) { err, data in
             self.queue.async {
+              guard !answered else {
+                return
+              }
+              answered = true
+              late.cancel()
               self.reply(fd, err, data)
-              src.cancel()
+              finish()
               done(req.op, err ?? "ok")
             }
           }
@@ -252,14 +299,20 @@ final class SocketServer {
     src.resume()
   }
 
-  /// True if the peer process is signed and meets `req`. Uses the peer's audit token.
-  private func peerMatches(_ fd: Int32, _ req: SecRequirement) -> Bool {
+  /// The audit token of the process that used the peer's socket last. Nil if the peer is gone.
+  private func peerToken(_ fd: Int32) -> audit_token_t? {
     var token = audit_token_t()
     var len = socklen_t(MemoryLayout<audit_token_t>.size)
     guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &len) == 0 else {
-      return false
+      return nil
     }
-    let data = withUnsafeBytes(of: &token) { Data($0) }
+    return token
+  }
+
+  /// True if the process with this audit token is signed and meets `req`.
+  private func peerMatches(_ token: audit_token_t, _ req: SecRequirement) -> Bool {
+    var t = token
+    let data = withUnsafeBytes(of: &t) { Data($0) }
     var code: SecCode?
     guard
       SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: data] as CFDictionary, [], &code)
@@ -270,6 +323,13 @@ final class SocketServer {
     }
     return SecCodeCheckValidity(code, [], req) == errSecSuccess
   }
+}
+
+/// True if both audit tokens name the same process (pid and pid version included).
+func sameProcess(_ a: audit_token_t, _ b: audit_token_t) -> Bool {
+  var x = a
+  var y = b
+  return withUnsafeBytes(of: &x) { xa in withUnsafeBytes(of: &y) { ya in xa.elementsEqual(ya) } }
 }
 
 /// This app's own designated requirement, read at run time: same identifier and certificate.
@@ -358,7 +418,7 @@ func sendFrame(_ frame: Data, socketPath: String, appPath: String?, launchWait: 
     return SendResult(reply: "error: connect errno \(-fd)", launched: launched, ms: ms())
   }
   defer { close(fd) }
-  var tv = timeval(tv_sec: 3, tv_usec: 0)
+  var tv = timeval(tv_sec: Int(clientWait), tv_usec: 0)
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
   let sent = frame.withUnsafeBytes { send(fd, $0.baseAddress, frame.count, 0) }

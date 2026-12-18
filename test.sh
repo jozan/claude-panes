@@ -6,6 +6,8 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 failed=()
+# The harness is signed like the app and passes its peer check: don't leave it on disk.
+trap 'rm -f build/harness' EXIT
 
 ./tests/build-harness.sh || exit 1
 for mode in parser client server; do
@@ -20,7 +22,7 @@ else
     open -g "$HOME/Applications/Claude Panes.app"
     sleep 2
   fi
-  for t in live clear-rules r5-visible r6-locked-store r7-stale-focus r8-system-turns r9-tool-done r10-quit r12-pause-replace recovery no-text; do
+  for t in live clear-rules r5-visible r6-locked-store r7-stale-focus r8-system-turns r9-tool-done r10-quit r12-pause-replace r14-peer-handover r17-bad-settings r19-socket-link recovery static no-text; do
     echo "== $t"
     TEST_NAME=$t ./tests/$t.sh || failed+=("$t")
   done

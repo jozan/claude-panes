@@ -53,9 +53,18 @@ func promptSource(transcript path: String?, promptId id: String?, wait: Double =
   let start = Date()
   while Date().timeIntervalSince(start) < wait {
     usleep(150_000)
-    guard let fh = FileHandle(forReadingAtPath: path) else {
+    // A regular file only: opening a FIFO would wait for a writer forever, and a link to
+    // /dev/zero would never end. O_NONBLOCK so the open itself can't wait.
+    let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    guard fd >= 0 else {
       continue
     }
+    var st = stat()
+    guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+      close(fd)
+      return .unknown("transcript is not a file")
+    }
+    let fh = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     let size = (try? fh.seekToEnd()) ?? 0
     try? fh.seek(toOffset: size > 400_000 ? size - 400_000 : 0)
     let tail = (try? fh.readToEnd()) ?? Data()
@@ -77,7 +86,9 @@ func promptSource(transcript path: String?, promptId id: String?, wait: Double =
 /// Runs one hook. Always returns 0.
 func runHook(_ event: String) -> Int32 {
   let start = Date()
-  let input = readStdin(max: 1_000_000)
+  // PostToolUse holds the tool's output, and PermissionRequest may hold a whole file: allow
+  // 64 MB there, or the hook drops it and the alert stays (audit finding 7). 1 MB elsewhere.
+  let input = readStdin(max: event == "permission" || event == "tool-done" ? 64_000_000 : 1_000_000)
   let obj = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] ?? [:]
   let env = ProcessInfo.processInfo.environment
   let socket = env["TMUX"].map { String($0.prefix { $0 != "," }) } ?? ""

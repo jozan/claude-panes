@@ -66,6 +66,13 @@ import SwiftData
   }
 }
 
+/// An error as its domain and code only. Core Data errors can hold a record's values (message
+/// and title), and the log must never hold those.
+func errorCode(_ error: Error) -> String {
+  let e = error as NSError
+  return "\(e.domain) \(e.code)"
+}
+
 /// One alert as plain data: the app's state in memory, and what the store returns.
 struct AlertRecord: Identifiable, Sendable {
   let id: UUID
@@ -113,7 +120,7 @@ struct AlertRecord: Identifiable, Sendable {
       }
       try modelContext.save()
     } catch {
-      log("store.save-failed", ["error": .s(String(describing: error).prefix(300).description)], level: "error")
+      log("store.save-failed", ["error": .s(errorCode(error))], level: "error")
     }
   }
 
@@ -149,7 +156,7 @@ struct AlertRecord: Identifiable, Sendable {
       try modelContext.delete(model: AlertEntry.self, where: #Predicate { $0.endedAt != nil && $0.postedAt < cutoff })
       try modelContext.save()
     } catch {
-      log("store.prune-failed", ["error": .s(String(describing: error).prefix(300).description)], level: "error")
+      log("store.prune-failed", ["error": .s(errorCode(error))], level: "error")
     }
     return before - count()
   }
@@ -168,7 +175,7 @@ private func openContainer() -> (ModelContainer, String) {
   do {
     return (try open(), "ok")
   } catch {
-    log("store.open-failed", ["error": .s(String(describing: error).prefix(300).description)], level: "error")
+    log("store.open-failed", ["error": .s(errorCode(error))], level: "error")
   }
   let stamp = Int(Date().timeIntervalSince1970)
   let broken = supportDir + "/history-broken-\(stamp).store"
@@ -180,7 +187,7 @@ private func openContainer() -> (ModelContainer, String) {
     log("store.moved-aside", ["to": .s((broken as NSString).lastPathComponent)], level: "error")
     return (c, "moved a broken store aside (\((broken as NSString).lastPathComponent))")
   } catch {
-    log("store.memory-only", ["error": .s(String(describing: error).prefix(300).description)], level: "error")
+    log("store.memory-only", ["error": .s(errorCode(error))], level: "error")
     let c = try! ModelContainer(
       for: AlertEntry.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
     return (c, "store unusable; history kept in memory only")
