@@ -1,126 +1,150 @@
 # Claude Panes
 
-A small macOS app that shows Claude Code notifications for tmux panes.
-A click jumps to the pane: tmux switches to it, and its Ghostty window comes to the front.
+A macOS menu bar app that shows Claude Code alerts for tmux panes. A click jumps to the pane:
+tmux switches to it, and its Ghostty window comes to the front.
 
 - Title: the Claude name (the pane title without its leading glyph). The tmux session name if
   there is none.
-- Subtitle: the pane, as `session:window.pane`.
-- Body: Claude's message.
-- One alert per pane: a new one replaces the old one. One stack per tmux session.
-- No sound.
-- The next prompt in that pane clears the alert.
+- Subtitle: the pane, as `session:window.pane`. Body: Claude's message.
+- One alert per pane: a new one replaces the old one. One stack per tmux session. No sound.
+- The menu bar icon shows the count of waiting alerts. The menu lists them by tmux session,
+  with Snoozed, Recent (4 h), the full history, Troubleshoot and Quit.
 
 The app is `~/Applications/Claude Panes.app`, bundle id `net.latehours.claude-panes`.
 It must live in `~/Applications`: macOS refuses notifications from an app in `/private/tmp`.
 
+## When an alert goes away
+
+| What you do | History says |
+|---|---|
+| Type a prompt in that pane | cleared: you typed a prompt |
+| Approve or answer the prompt (the tool call finishes) | cleared: you answered (tool done) |
+| Look at the pane for 10 s (Ghostty in front, that pane in the focused terminal, screen unlocked, input in the last 30 s) | cleared: in view 10 s |
+| Click the alert | clicked the alert |
+| Click its row in the menu | clicked in the menu |
+| Close the alert | dismissed the alert |
+| Dismiss in the menu | dismissed in the menu |
+
+Never: a turn Claude starts itself (a background task ends, a message from another session, a
+heartbeat, an idle notice), or a deny (no hook fires; the alert stays until you type or look).
+
+- **Snooze** (alert button: 15 min; menu: 15 min or 1 h): the alert leaves the screen and comes
+  back as a new alert later, unless it was cleared meanwhile.
+- **Pause** (menu, 45 min): no alerts pop up; the menu still fills. At the end, the waiting
+  alerts pop up. The end time survives a restart.
+
 ## How it works
 
-The app has three modes:
+One binary, several modes:
 
-| Mode | Started by | What it does |
+| Mode | Run by | What it does |
 |---|---|---|
-| `--notify --socket <S> --pane <P> --message <M>` | the `Notification` hook | asks tmux for the names, posts the alert, quits |
-| `--clear --socket <S> --pane <P>` | the `UserPromptSubmit` hook | removes the pane's alert, quits |
-| no arguments | macOS, for a click | moves the tmux client to the pane, focuses Ghostty, quits |
+| `claude-panes hook <event>` | the hooks | reads the hook input, sends one message to the app over a Unix socket, starts the app first if needed |
+| `claude-panes --diagnostics` | you | prints the running app's report (JSON) |
+| `claude-panes --notify ...` / `--clear ...` | v1 hooks | v1 calls; still accepted |
+| no arguments | login, the hook client, macOS for a click | the menu bar app (one copy only) |
 
-On a click it picks the tmux client used most recently, runs `switch-client` to the pane (or
-to the session if the pane is gone), and asks Ghostty (AppleScript) to focus the terminal
-with that client's tty. If that fails, it brings Ghostty to the front.
+The socket is `~/Library/Application Support/Claude Panes/panes.sock` (mode 0600). The app
+only talks to a peer that runs as you and is signed like the app itself. Protocol v1 is
+described at the top of `Sources/Protocol.swift`.
 
-The log is `~/Library/Logs/claude-panes.log`. It holds ids, names and exit codes, never the
-message text. Past 1 MB it moves to `claude-panes.log.1` and starts again.
+For `UserPromptSubmit`, the hook client waits for the prompt's line in the transcript and
+reads its `promptSource`: `system` sends nothing; `typed`, `suggestion_accepted`, `queued`
+clear. If it finds no line in 3 s it sends nothing and logs a warning ("prompt source
+unknown"); the Troubleshoot menu counts these. `promptId` and `promptSource` are Claude Code
+internals: if an update changes them, prompts stop clearing (they never clear wrongly).
+
+Files:
+
+- History: `~/Library/Application Support/Claude Panes/history.store` (SwiftData, mode 0600,
+  14 days). A broken store is moved aside as `history-broken-<time>.store`.
+- Log: `~/Library/Logs/claude-panes.jsonl` (JSON lines, mode 0600, moves to `.1` past 1 MB).
+  It holds ids, events and times, never message text or titles. v1's `claude-panes.log` is old.
 
 ## Needs
 
-- macOS 14 or later, Apple silicon.
-- tmux at `/opt/homebrew/bin/tmux`.
-- Ghostty 1.4 or later (its AppleScript has the terminal `tty`).
-- `jq` (used by the Notification hook).
+- macOS 14 or later, Apple silicon. tmux at `/opt/homebrew/bin/tmux`. Ghostty 1.4 or later.
 - The signing identity `Apple Development: johan@latehours.net` in the keychain.
 
 ## Install
 
-1. Build, sign and install the app:
-
-   ```sh
-   ./build.sh
-   ```
-
-   The icon must be in the very first build. Notification Center keeps the icon it saw
-   first.
-
-2. Send one test notification. Run this in a tmux pane, in the repo folder:
-
-   ```sh
-   echo '{"message":"Test from Claude Panes"}' | ./hooks/notify-pane.sh
-   ```
-
-   macOS asks whether Claude Panes may send notifications. Click **Allow**.
-
-3. System Settings > Notifications > Claude Panes: set the style to **Persistent**.
-   Wait a few seconds before the next test; the change takes a moment.
-
-4. Send the test again from another pane (also in the repo folder), go back to this pane,
-   and click the alert.
-   macOS asks whether Claude Panes may control Ghostty. Click **OK**.
-
-5. Install the hooks:
-
-   ```sh
-   ./install-hooks.sh
-   ```
-
-   This copies `hooks/notify-pane.sh` and `hooks/clear-pane.sh` to `~/.claude/hooks/`. The
-   first time, it keeps the old `notify-pane.sh` as `notify-pane.sh.bak`.
-
-6. Add this entry to `"hooks"` in `~/.claude/settings.json` (`install-hooks.sh` does not
-   edit it):
+1. `./build.sh` builds, signs, installs and starts the app. It quits a running copy first.
+   The first start adds a login item (macOS says "Login Item Added" once). Turn it off in
+   System Settings > General > Login Items if you want; the app does not turn it on again.
+   The hook client starts the app anyway when it is not running.
+2. First install only: allow notifications, set the style to **Persistent** (System Settings >
+   Notifications > Claude Panes), and click **OK** when it asks to control Ghostty.
+3. `./install-hooks.sh` copies the four hooks to `~/.claude/hooks/`.
+4. The hook entries in `~/.claude/settings.json` (`install-hooks.sh` does not edit it):
 
    ```json
+   "Notification": [
+     { "matcher": "", "hooks": [ { "type": "command",
+       "command": "/Users/johan.ruokangas/.claude/hooks/notify-pane.sh 2>/dev/null || true",
+       "async": true } ] }
+   ],
    "UserPromptSubmit": [
-     {
-       "hooks": [
-         {
-           "type": "command",
-           "command": "/Users/johan.ruokangas/.claude/hooks/clear-pane.sh 2>/dev/null || true",
-           "async": true
-         }
-       ]
-     }
+     { "hooks": [ { "type": "command",
+       "command": "/Users/johan.ruokangas/.claude/hooks/clear-pane.sh 2>/dev/null || true",
+       "async": true } ] }
+   ],
+   "PermissionRequest": [
+     { "matcher": "", "hooks": [ { "type": "command",
+       "command": "/Users/johan.ruokangas/.claude/hooks/permission-pane.sh 2>/dev/null || true",
+       "async": true } ] }
+   ],
+   "PostToolUse": [
+     { "matcher": "", "hooks": [ { "type": "command",
+       "command": "/Users/johan.ruokangas/.claude/hooks/tool-done-pane.sh 2>/dev/null || true",
+       "async": true } ] }
    ]
    ```
 
-   The `Notification` entry stays as it is. It already runs
-   `~/.claude/hooks/notify-pane.sh` for all notification types (empty `matcher`).
+   A `PermissionRequest` hook that prints nothing and exits 0 makes no decision, so the prompt
+   shows as usual. Other entries for the same events (such as `longrun`) stay as they are.
 
-## Rebuild
+## Rebuild, and keeping it working
 
-Run `./build.sh` again. Permissions stay: notifications are kept per bundle id, and
-"control Ghostty" survives a rebuild with the same certificate.
+Run `./build.sh` again. Permissions stay: notifications are kept per bundle id, and "control
+Ghostty" survives a rebuild with the same certificate.
 
-The certificate ends 2027-07-21. Renew it in Xcode (personal account) before that, and run
-`./build.sh` again. Before that build, delete the old certificate in Keychain Access, and if
-the ID in parentheses changed, update `cert_name` in `build.sh`. A new certificate may ask
-"control Ghostty" once more.
+The certificate ends 2027-07-21. Renew it in Xcode (personal account), delete the old one in
+Keychain Access, update `cert_name` in `build.sh` if the ID changed, and run `./build.sh`. The
+app's peer check reads the app's own signing rule at run time, so it needs no change.
 
-After a macOS update, run tests B1 and B2 once.
+After a macOS, Ghostty, tmux or AeroSpace update: `./test.sh`, then B13, B14 and B16.
 
 ## Tests
 
-Run them on a throwaway tmux server (`tmux -L <name> -f /dev/null`), attached in its own
-Ghostty window. Kill the server after.
+`./test.sh` runs everything automated and exits 1 on a fail. `./test.sh --offline` runs only
+the parser and client cases. The rest talk to the installed app: they post a few short-lived
+test alerts (throwaway tmux servers `cpt-*`), restart the app, and open the history window
+once.
 
-- B1: `--notify` from a pane shows the title (Claude name, or session name), the subtitle
-  `<session>:<w>.<p>`, the body and the icon, with no sound. It stays on screen.
-- B2: click with another app in front, after the app has quit: the client moves to the
-  pane, and the right Ghostty window comes to the front.
-- B3: a second `--notify` for the same pane replaces the first.
-- B4: two sessions give two stacks.
-- B5: `--clear` removes the alert from the screen.
-- B6: click for a closed pane: the client moves to the session. With no client attached,
-  Ghostty still comes to the front.
-- B7: rebuild and click again: no new Allow, no new "control Ghostty" prompt.
-- B8: real hooks: a real Claude in a pane hits a permission prompt (alert comes), you type
-  a prompt (alert goes), and a click jumps to it.
-- B9: no message text in `~/Library/Logs/claude-panes.log`.
+| Test | What |
+|---|---|
+| `tests/harness` parser, client | protocol v1 cases (R3 bad UTF-8, NUL, lone surrogate), cleaning, key hashes (R9), v1 calls |
+| `tests/live.sh` | every parser case over the socket, socket abuse (R1 SIGPIPE, R2 bursts, R4 diag), a foreign peer refused |
+| `tests/clear-rules.sh` | names, replace, prompt clears, v1 calls through a second copy |
+| `tests/r5-visible.sh` | the app started by the client is not hidden; the history window shows |
+| `tests/r6-locked-store.sh` | a locked store does not slow the main thread |
+| `tests/r7-stale-focus.sh` | tmux's stale `focused` flag does not clear an alert |
+| `tests/r8-system-turns.sh` | system turns never clear; typed prompts do |
+| `tests/r9-tool-done.sh` | the exact tool call clears; others and denies do not |
+| `tests/recovery.sh` | kill -9 and a stale socket, second copy, hung tmux, corrupt store |
+| `tests/no-text.sh` | no message text or titles in the log or diagnostics |
+
+Rule: every bug a test finds gets a test here that stays.
+
+Manual tests, on a throwaway tmux server in its own Ghostty window (B1, B3, B4, B6, B7,
+B10-B17) and with real hooks (B-real1 to B-real6): see the v2 plan, section 5.4.
+
+Test-only setting: `defaults write net.latehours.claude-panes debugTimeScale -float 60` makes
+minutes pass 60 times faster (snooze, pause), after a restart of the app.
+`defaults delete net.latehours.claude-panes debugTimeScale` turns it off.
+
+## Rollback to v1
+
+Quit Claude Panes (menu > Quit), then `git checkout v1.0`, `./build.sh`, `./install-hooks.sh`, remove the `PermissionRequest` and
+`PostToolUse` entries for Claude Panes from `settings.json` (and `async` on Notification if
+you want), and turn off the login item. The v2 store and log stay unused.
