@@ -1,0 +1,35 @@
+#!/bin/bash
+# Runs every automated test. Exit 1 if any fails.
+# The parser and client cases need nothing. The rest talk to the installed app
+# (~/Applications/Claude Panes.app, built by ./build.sh): they post a few short-lived test
+# alerts, restart the app, and open the history window once (R5).
+set -uo pipefail
+cd "$(dirname "$0")"
+failed=()
+
+./tests/build-harness.sh || exit 1
+for mode in parser client; do
+  if ./build/harness "$mode" | grep -v '^PASS'; then :; fi
+  ./build/harness "$mode" >/dev/null || failed+=("harness $mode")
+done
+
+if [ "${1:-}" == "--offline" ]; then
+  echo "Offline: skipped the tests against the installed app."
+else
+  if ! "$HOME/Applications/Claude Panes.app/Contents/MacOS/claude-panes" --diagnostics >/dev/null; then
+    open -g "$HOME/Applications/Claude Panes.app"
+    sleep 2
+  fi
+  for t in live clear-rules r5-visible r6-locked-store r7-stale-focus r8-system-turns r9-tool-done recovery no-text; do
+    echo "== $t"
+    TEST_NAME=$t ./tests/$t.sh || failed+=("$t")
+  done
+fi
+
+echo
+if [ ${#failed[@]} -eq 0 ]; then
+  echo "== all tests passed"
+  exit 0
+fi
+echo "== failed: ${failed[*]}"
+exit 1
