@@ -164,15 +164,24 @@ func runHook(_ event: String) -> Int32 {
   return 0
 }
 
+/// The report in the app's answer to `diag`, pretty printed. Nil if there is none, or none JSON
+/// can write: a bare value or a number like -1e400 (read as -inf) raises an exception there.
+func diagReport(_ reply: String) -> Data? {
+  guard let d = reply.data(using: .utf8),
+    let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let data = o["data"],
+    JSONSerialization.isValidJSONObject(data)
+  else {
+    return nil
+  }
+  return try? JSONSerialization.data(
+    withJSONObject: data, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+}
+
 /// `claude-panes --diagnostics`: asks the running app for its report and prints it.
 /// Does not start the app. Exit 1 if no app answered.
 func runDiagnosticsClient() -> Int32 {
   let r = sendFrame(makeFrame(.diag)!, socketPath: socketPath, appPath: nil)
-  guard let d = r.reply.data(using: .utf8),
-    let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let data = o["data"],
-    let pretty = try? JSONSerialization.data(
-      withJSONObject: data, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-  else {
+  guard let pretty = diagReport(r.reply) else {
     print("{\"error\":\"Claude Panes is not running or did not answer\"}")
     return 1
   }

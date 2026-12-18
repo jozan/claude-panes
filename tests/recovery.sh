@@ -62,10 +62,13 @@ python3 -I -c "import sys; sys.exit(0 if float('$worst') < 100 else 1)" && pass 
 tail -n +"$((before + 1))" "$LOG" | grep -q '"ev":"run.killed"' && pass "the hung tmux call was killed after 3 s" || fail "no kill logged"
 wait_for 3 is_open "$H|%1"
 check "the alert still came (no names: Claude)" idle_prompt "$(alert_field "$H|%1" kind)"
-check "no tmux process left on the hung socket" 0 "$(pgrep -f "tmux -S $H" | wc -l | tr -d ' ')"
+# While the alert waits, in view may poll the hung server (each call killed at 3 s). Clear it
+# first; then no tmux call on that socket may be left.
+clear_key "$H" "%1"
+no_tmux_left() { [ "$(pgrep -f "tmux -S $H" | wc -l | tr -d ' ')" -eq 0 ]; }
+wait_for 5 no_tmux_left && pass "no tmux process left on the hung socket" || fail "a tmux process is left on the hung socket"
 kill $faker 2>/dev/null
 wait $faker 2>/dev/null
-clear_key "$H" "%1"
 
 # --- corrupt store: moved aside, fresh one, red check -----------------------------------------
 quit_app

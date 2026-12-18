@@ -67,7 +67,8 @@ extension AppDelegate {
         if let since = dwellStart[a.key] {
           if now.timeIntervalSince(since) >= inViewSeconds {
             log("inview.clear", ["key": .s(a.key)])
-            clear(a.key, "cleared: in view 10 s")
+            // end, not clear: clear also drops a notify for the pane that tmux is naming now.
+            end(a.key, "cleared: in view 10 s")
           }
         } else {
           dwellStart[a.key] = now

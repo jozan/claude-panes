@@ -130,25 +130,27 @@ After a macOS, Ghostty, tmux or AeroSpace update: `./test.sh`, then B13, B14 and
 
 `./test.sh` runs everything automated and exits 1 on a fail. It deletes `build/harness` at the
 end: the harness is signed like the app, so it passes the app's peer check. `./test.sh --offline` runs only
-the parser and client cases. The rest talk to the installed app: they post a few short-lived
-test alerts (throwaway tmux servers `cpt-*`), restart the app, and open the history window
-once.
+the harness cases (parser, client, and server: a server inside the harness). The rest talk to
+the installed app: they post a few short-lived test alerts (throwaway tmux servers `cpt-*`),
+restart the app, and open the history window once.
 
 | Test | What |
 |---|---|
-| `tests/harness` parser, client, server | protocol v1 cases (R3 bad UTF-8, NUL, lone surrogate), cleaning, key hashes (R9), v1 calls, menu columns (R11), hook messages answered while the main thread is blocked (R13), no CPU spin and a 5 s answer limit (R15), invisible characters and huge names (R18), numbers JSON can't hold (R17) |
+| `tests/harness` parser, client, server | protocol v1 cases (R3 bad UTF-8, NUL, lone surrogate), cleaning, key hashes (R9), v1 calls, menu columns (R11), hook messages answered while the main thread is blocked (R13), no CPU spin and a 5 s answer limit (R15), invisible characters and huge names (R18), numbers JSON can't hold (R17), a `--diagnostics` answer JSON can't write, a response to an older alert of a pane |
 | `tests/live.sh` | every parser case over the socket, socket abuse (R1 SIGPIPE, R2 bursts, R4 diag), a foreign peer refused, a slow reader can't stall others (R16) |
 | `tests/clear-rules.sh` | names, replace, prompt clears, v1 calls through a second copy |
 | `tests/r5-visible.sh` | the app started by the client is not hidden; the history window shows |
 | `tests/r6-locked-store.sh` | a locked store does not slow the main thread |
 | `tests/r7-stale-focus.sh` | tmux's stale `focused` flag does not clear an alert |
-| `tests/r8-system-turns.sh` | system turns never clear; typed prompts do |
-| `tests/r9-tool-done.sh` | the exact tool call clears; others and denies do not |
+| `tests/r8-system-turns.sh` | system turns never clear; typed prompts do; the self-check counts every unknown prompt source |
+| `tests/r9-tool-done.sh` | the exact tool call clears; others and denies do not; a prompt that ends another alert keeps the pending permission |
 | `tests/r10-quit.sh` | SIGTERM quits at once, also with a locked store; a clear takes an unknown alert off the screen |
 | `tests/r12-pause-replace.sh` | during a pause, a newer alert takes the old one off the screen |
 | `tests/r14-peer-handover.sh` | a socket handed to a signed child for the peer check is refused |
 | `tests/r17-bad-settings.sh` | an infinite time scale or a pause from the command line can't crash or stall the app |
 | `tests/r19-socket-link.sh` | a tmux socket reached through a linked folder is not used |
+| `tests/r20-late-load.sh` | a store that loads late: a pane cleared meanwhile stays cleared, a held alert shows, a replaced one goes to Recent |
+| `tests/r21-v1-cold-start.sh` | v1 hooks start the app with `--notify`; a `--clear` from a second copy during the load still clears it |
 | `tests/recovery.sh` | kill -9 and a stale socket, second copy, hung tmux, corrupt store |
 | `tests/static.sh` | the signing requirement (Apple anchor, team ID), hook commands, name caps, no raw store errors in the log |
 | `tests/no-text.sh` | no message text or titles in the log or diagnostics |

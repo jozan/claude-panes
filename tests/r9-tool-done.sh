@@ -77,6 +77,22 @@ check "permission replaces idle and keeps the tool" Bash "$(alert_field "$S|$P" 
 done_ Bash "$BASH_IN"
 wait_for 3 is_closed "$S|$P"
 check "and the approval clears it" "cleared: you answered (tool done)" "$(ended_reason "$S|$P")"
+# The same, but a typed prompt ends the idle alert before the permission alert comes (it comes
+# about 6 s after the request). The pending permission must stay for that alert (review
+# finding 1: the prompt dropped it, and the approval no longer cleared the alert).
+hook notify "$S" "$P" '{"message":"MSGMARK idle","notification_type":"idle_prompt"}'
+wait_for 5 is_open "$S|$P"
+hook permission "$S" "$P" "{\"tool_name\":\"Bash\",\"tool_input\":$BASH_IN}"
+clear_key "$S" "$P"
+wait_for 3 is_closed "$S|$P"
+check "a prompt ends the idle alert" "cleared: you typed a prompt" "$(ended_reason "$S|$P")"
+check "the pending permission stays" 1 "$(dq "[.pending_permissions[] | select(.key == \"$S|$P\")] | length")"
+hook notify "$S" "$P" '{"message":"Claude needs your permission","notification_type":"permission_prompt"}'
+wait_for 5 is_open "$S|$P"
+check "the permission alert after the prompt has the tool" Bash "$(alert_field "$S|$P" tool)"
+done_ Bash "$BASH_IN"
+wait_for 3 is_closed "$S|$P"
+check "and its approval clears it" "cleared: you answered (tool done)" "$(ended_reason "$S|$P")"
 # A big tool input (a 2 MB Write) and a big tool output (3 MB): over the old 1 MB limit the hook
 # dropped them and the alert stayed (audit finding 7).
 clear_key "$S" "$P"

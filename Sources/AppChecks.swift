@@ -29,11 +29,12 @@ func missingHooks() -> [String] {
   }.map(\.event)
 }
 
-/// Hook lines from the past day that could not read the prompt source.
+/// Hook lines from the past day that could not read the prompt source, for any reason (no
+/// line found, no or a bad prompt id, a bad transcript path). Only those prompt lines are warn.
 func unknownPromptSources() -> Int {
   let since = Date().addingTimeInterval(-86400)
   return readLogLines().filter {
-    $0.contains("\"ev\":\"hook\"") && $0.contains("\"note\":\"prompt source unknown\"")
+    $0.contains("\"ev\":\"hook\"") && $0.contains("\"event\":\"prompt\"") && $0.contains("\"lvl\":\"warn\"")
       && (logLineTime($0) ?? .distantPast) > since
   }.count
 }

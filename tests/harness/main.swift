@@ -214,6 +214,16 @@ func clientRun() {
   report("R17 log value nan is text", "nan", (LogValue.d(.nan).json as? String) ?? "number")
   log("harness.r17", ["v": .d(-.infinity)])
   report("R17 logging -inf does not crash", "ok", "ok")
+  // `--diagnostics` with an answer JSON can't write back: no report, no crash (review finding 9).
+  report("diag report of -1e400 (read as -inf)", "nil", diagReport(#"{"ok":true,"data":{"a":-1e400}}"#) == nil ? "nil" : "data")
+  report("diag report of a bare string", "nil", diagReport(#"{"ok":true,"data":"x"}"#) == nil ? "nil" : "data")
+  report("diag report of an object", "data", diagReport(#"{"ok":true,"data":{"a":1}}"#) == nil ? "nil" : "data")
+
+  // A response to an older alert of the pane must not act on the newer one (review finding 5).
+  let alertId = UUID()
+  report("alert response, same id", "same", isSameAlert(open: alertId, sent: alertId.uuidString) ? "same" : "other")
+  report("alert response, older id", "other", isSameAlert(open: alertId, sent: UUID().uuidString) ? "same" : "other")
+  report("alert response, no id (older build)", "same", isSameAlert(open: alertId, sent: nil) ? "same" : "other")
 
   // Frames from the client always parse.
   let reqs: [Request] = [

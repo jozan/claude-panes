@@ -2,7 +2,7 @@
 # Helpers for the automated tests. Source it; do not run it.
 # Every test talks to the installed app. Test alerts use throwaway tmux servers
 # (tmux -L cpt-*, never Johan's config) or socket paths that do not exist, and are cleared
-# at the end. Messages hold MSGMARK and pane titles TITLEMARK, so no-text-in-log.sh can look
+# at the end. Messages hold MSGMARK and pane titles TITLEMARK, so no-text.sh can look
 # for them.
 
 set -uo pipefail
@@ -141,3 +141,24 @@ log_lines() { wc -l <"$LOG" | tr -d ' '; }
 
 # clear_key <socket> <pane>: ends a test alert with a prompt request.
 clear_key() { send "{\"v\":1,\"op\":\"prompt\",\"socket\":\"$1\",\"pane\":\"$2\"}" >/dev/null; }
+
+# lock_store <seconds>: another process holds the store, so even a read waits (a slow load at
+# start). Quit the app first. BEGIN EXCLUSIVE alone stops only writers (the store is in WAL
+# mode); with the exclusive locking mode it stops readers too. Nothing is written. Returns
+# once the lock is held; LOCKER is the pid of the holder.
+lock_store() {
+  local flag="$SCRATCH/$TEST_NAME-locked"
+  rm -f "$flag"
+  python3 -I - "$SUPPORT/history.store" "$1" "$flag" <<'PY' &
+import sqlite3, sys, time
+c = sqlite3.connect(sys.argv[1], timeout=5, isolation_level=None)
+c.execute("PRAGMA locking_mode=EXCLUSIVE")
+c.execute("BEGIN EXCLUSIVE")
+open(sys.argv[3], "w").write("locked")
+time.sleep(float(sys.argv[2]))
+c.execute("ROLLBACK")
+c.close()
+PY
+  LOCKER=$!
+  wait_for 5 test -s "$flag"
+}

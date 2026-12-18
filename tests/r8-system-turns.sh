@@ -85,5 +85,28 @@ fi
 line=$(hook_line "$before" prompt "$P")
 echo "$line" | grep -q '"sent":false' && pass "a FIFO transcript: nothing sent" || fail "a FIFO transcript ($line)"
 
+# The self-check counts every prompt with an unknown source, a bad prompt id too, not only a
+# missing line (review finding 3: a renamed prompt_id would stop all clears and still say "ok").
+# The checks run at start, so restart the app before and after.
+unknown_count() {
+  local n
+  n=$(dq '.checks[] | select(.name == "Prompt source") | .note' | sed -n 's/^\([0-9][0-9]*\) prompts.*/\1/p')
+  echo "${n:-0}"
+}
+has_checks() { [ -n "$(dq '.checks[] | select(.name == "Prompt source") | .note')" ]; }
+quit_app
+start_app
+wait_for 5 has_checks || fail "no self-check after the start"
+n0=$(unknown_count)
+before=$(log_lines)
+hook prompt "$S" "$P" "{\"transcript_path\":\"$TR\",\"prompt_id\":\"not a prompt id\"}"
+line=$(hook_line "$before" prompt "$P")
+echo "$line" | grep -q '"note":"bad prompt id"' && pass "a bad prompt id: refused" || fail "a bad prompt id ($line)"
+quit_app
+start_app
+wait_for 5 has_checks || fail "no self-check after the restart"
+n1=$(unknown_count)
+[ "$n1" -gt "$n0" ] && pass "the self-check counts it ($n0 before, $n1 after)" || fail "the self-check did not count it ($n0 before, $n1 after)"
+
 clear_key "$S" "$P"
 finish

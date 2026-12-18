@@ -234,17 +234,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   private func didLoad(open: [AlertRecord], recent loadedRecent: [AlertRecord], count: Int) {
     historyCount = count
     let late = loaded
+    var held: [String] = []
     for r in open {
-      if alerts[r.key] != nil {
+      if let newer = alerts[r.key] {
         // A newer alert for the pane came while the store was slow.
         var old = r
         old.delivered = false
         old.endedAt = Date()
         old.endReason = "replaced by a newer alert"
-        store.save(old)
+        remember(old)
+        if !newer.delivered {
+          // The newer one is not on screen (held in a pause), so nothing replaced the old one
+          // there: take it off, as addAlert does.
+          UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [r.key])
+        }
+        continue
+      }
+      if late, clearCount[r.key, default: 0] > 0 {
+        // The pane was cleared while the store was slow (a prompt or a tool done). The clear
+        // found nothing then, so end the alert now, or it comes back as open.
+        var old = r
+        old.delivered = false
+        old.endedAt = Date()
+        old.endReason = lastClear[r.key] ?? "cleared"
+        remember(old)
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [r.key])
+        log("alert.end", ["key": .s(r.key), "reason": .s(old.endReason ?? "")])
         continue
       }
       alerts[r.key] = r
+      if r.snoozedUntil == nil && !r.delivered {
+        held.append(r.key)
+      }
     }
     let known = Set(recent.map(\.id))
     recent = (recent + loadedRecent.filter { !known.contains($0.id) }).sorted { $0.endedAt! > $1.endedAt! }
@@ -252,6 +273,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     if !late {
       finishLoad()
     } else {
+      // finishLoad ran without these alerts. Held ones (a pause that ended while the app was
+      // not running) come up now.
+      if !isPaused {
+        for key in held {
+          post(key)
+        }
+      }
       refresh()
     }
   }
@@ -265,12 +293,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       }
     }
     refresh()
-    let waiting = afterLoad
-    afterLoad = []
-    waiting.forEach { $0() }
+    // The v1 call that started this copy came first: run it before the requests that waited
+    // for the load (a `--clear` from a second copy must not run before its `--notify`).
     if let r = startRequest {
       apply(r)
     }
+    let waiting = afterLoad
+    afterLoad = []
+    waiting.forEach { $0() }
     if showHistoryAtStart {
       showHistory()
     }
@@ -308,8 +338,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     case .notify(let socket, let pane, let kind, let message):
       notify(socket: socket, pane: pane, kind: kind, message: message)
     case .prompt(let socket, let pane):
+      // The pending permission goes only with a permission alert (in end). With another alert
+      // or none, it stays: its permission alert may still come.
       let key = "\(socket)|\(pane)"
-      pending[key] = nil
       clear(key, "cleared: you typed a prompt")
     case .permission(let socket, let pane, let tool, let keys):
       let key = "\(socket)|\(pane)"
@@ -405,14 +436,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     c.body = a.message.isEmpty ? defaultMessage : a.message
     c.threadIdentifier = a.sessionName.isEmpty ? noPaneKey : "\(a.socket)|\(a.sessionName)"
     c.categoryIdentifier = "alert"
-    c.userInfo = ["key": key, "socket": a.socket, "pane": a.pane, "session": a.sessionId]
+    c.userInfo = ["key": key, "socket": a.socket, "pane": a.pane, "session": a.sessionId, "id": a.id.uuidString]
     a.delivered = true
     alerts[key] = a
     store.save(a)
+    let id = a.id
     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: c, trigger: nil)) {
       error in
       if let error {
         log("notify.post-failed", ["key": .s(key), "error": .s(error.localizedDescription)], level: "error")
+        DispatchQueue.main.async {
+          // Not shown after all: held again, so a resume or the next start posts it.
+          if var b = self.alerts[key], b.id == id {
+            b.delivered = false
+            self.alerts[key] = b
+            self.store.save(b)
+          }
+        }
       } else {
         log("notify.posted", ["key": .s(key)])
       }
@@ -441,7 +481,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [key])
     alerts[key] = nil
-    pending[key] = nil
+    if a.kind == "permission_prompt" {
+      // Only a permission alert takes the pending permission with it. Another alert may end
+      // while a permission waits for its own alert (it comes about 6 s after the request).
+      pending[key] = nil
+    }
     a.delivered = false
     a.endedAt = Date()
     a.endReason = reason
@@ -591,24 +635,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   ) {
     let info = response.notification.request.content.userInfo
     let key = response.notification.request.identifier
+    let sentId = info["id"] as? String
     let action = response.actionIdentifier
     DispatchQueue.main.async {
       self.whenLoaded {
-        log("notify.response", ["key": .s(key), "action": .s(action)])
+        // A newer alert for the pane may have come since this one was shown: a response to the
+        // old one must not end or snooze the new one.
+        let same = self.alerts[key].map { isSameAlert(open: $0.id, sent: sentId) } ?? false
+        log("notify.response", ["key": .s(key), "action": .s(action), "same": .b(same)])
         switch action {
         case UNNotificationDefaultActionIdentifier:
-          if self.alerts[key] != nil {
+          if same {
             self.jump(key, "clicked the alert")
           } else {
-            // Not in memory (a lost store): jump anyway, as v1 did.
+            // Not in memory (a lost store), or an older alert of the pane: jump anyway, as v1 did.
             jumpTo(
               socket: info["socket"] as? String ?? "", pane: info["pane"] as? String ?? "",
               session: info["session"] as? String ?? "", why: "clicked the alert")
           }
         case "snooze15":
-          self.snooze(key, minutes: 15)
+          if same {
+            self.snooze(key, minutes: 15)
+          }
         case UNNotificationDismissActionIdentifier:
-          self.end(key, "dismissed the alert")
+          if same {
+            self.end(key, "dismissed the alert")
+          }
         default:
           break
         }

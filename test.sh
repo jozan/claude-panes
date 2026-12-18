@@ -1,8 +1,9 @@
 #!/bin/bash
 # Runs every automated test. Exit 1 if any fails.
-# The parser and client cases need nothing. The rest talk to the installed app
-# (~/Applications/Claude Panes.app, built by ./build.sh): they post a few short-lived test
-# alerts, restart the app, and open the history window once (R5).
+# The harness cases (parser, client, and server: a server inside the harness) need nothing.
+# The rest talk to the installed app (~/Applications/Claude Panes.app, built by ./build.sh):
+# they post a few short-lived test alerts, restart the app, and open the history window once
+# (R5).
 set -uo pipefail
 cd "$(dirname "$0")"
 failed=()
@@ -22,7 +23,7 @@ else
     open -g "$HOME/Applications/Claude Panes.app"
     sleep 2
   fi
-  for t in live clear-rules r5-visible r6-locked-store r7-stale-focus r8-system-turns r9-tool-done r10-quit r12-pause-replace r14-peer-handover r17-bad-settings r19-socket-link recovery static no-text; do
+  for t in live clear-rules r5-visible r6-locked-store r7-stale-focus r8-system-turns r9-tool-done r10-quit r12-pause-replace r14-peer-handover r17-bad-settings r19-socket-link r20-late-load r21-v1-cold-start recovery static no-text; do
     echo "== $t"
     TEST_NAME=$t ./tests/$t.sh || failed+=("$t")
   done

@@ -26,6 +26,12 @@ var appBundlePath: String? {
   return p.hasSuffix(".app") ? p : nil
 }
 
+/// True if a response to an alert shown with record id `sent` is for the pane's open alert
+/// `open`, not for an older one it replaced. No id: shown by an older build, so it is.
+func isSameAlert(open: UUID, sent: String?) -> Bool {
+  sent == nil || sent == open.uuidString
+}
+
 /// The error code in an answer line, "ok", or the client's own error text.
 func answerCode(_ reply: String) -> String {
   if reply.hasPrefix("{\"ok\":true") {

@@ -103,7 +103,8 @@ extension AppDelegate {
   }
 
   var pauseRowTitle: String {
-    if let p = pauseUntil, p > Date() {
+    // While a pause end is set (even one the tick has not ended yet), the row resumes.
+    if let p = pauseUntil {
       let m = Int((p.timeIntervalSinceNow * timeScale / 60).rounded(.up))
       return "Paused · \(max(m, 1)) min left · Resume now"
     }
@@ -199,7 +200,9 @@ extension AppDelegate {
   // MARK: Actions
 
   @objc func pauseRowClicked() {
-    if isPaused {
+    // A pause whose end passed but that the tick has not ended yet still reads "Resume now"
+    // in an open menu: resume it, don't start a new one.
+    if pauseUntil != nil {
       resume("menu")
     } else {
       pause()
