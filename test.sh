@@ -20,7 +20,7 @@ else
     open -g "$HOME/Applications/Claude Panes.app"
     sleep 2
   fi
-  for t in live clear-rules r5-visible r6-locked-store r7-stale-focus r8-system-turns r9-tool-done r10-quit recovery no-text; do
+  for t in live clear-rules r5-visible r6-locked-store r7-stale-focus r8-system-turns r9-tool-done r10-quit r12-pause-replace recovery no-text; do
     echo "== $t"
     TEST_NAME=$t ./tests/$t.sh || failed+=("$t")
   done

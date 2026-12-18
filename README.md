@@ -132,6 +132,7 @@ once.
 | `tests/r8-system-turns.sh` | system turns never clear; typed prompts do |
 | `tests/r9-tool-done.sh` | the exact tool call clears; others and denies do not |
 | `tests/r10-quit.sh` | SIGTERM quits at once, also with a locked store; a clear takes an unknown alert off the screen |
+| `tests/r12-pause-replace.sh` | during a pause, a newer alert takes the old one off the screen |
 | `tests/recovery.sh` | kill -9 and a stale socket, second copy, hung tmux, corrupt store |
 | `tests/no-text.sh` | no message text or titles in the log or diagnostics |
 

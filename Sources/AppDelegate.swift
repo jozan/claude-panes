@@ -354,6 +354,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       old.endReason = "replaced by a newer alert"
       remember(old)
       dwellStart[key] = nil
+      if isPaused {
+        // The new one is held, so nothing replaces the old one on screen: take it off
+        // (found in B15: the old alert stayed up for the whole pause).
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [key])
+      }
       log("alert.end", ["key": .s(key), "reason": .s("replaced")])
     }
     if kind == "permission_prompt", let p = pending[key] {
@@ -393,6 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
       } else {
         log("notify.posted", ["key": .s(key)])
       }
+      DispatchQueue.main.async { self.refreshDelivered() }
     }
   }
 
@@ -539,11 +545,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     refreshDelivered()
   }
 
-  /// What Notification Center holds now, for the diagnostics.
+  /// What Notification Center holds, for the diagnostics. Read now and again 0.5 s later:
+  /// a post or a removal takes a moment to show.
   func refreshDelivered() {
-    UNUserNotificationCenter.current().getDeliveredNotifications { ns in
-      let keys = ns.map(\.request.identifier).sorted()
-      DispatchQueue.main.async { self.deliveredKeys = keys }
+    for delay in [0.0, 0.5] {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+        UNUserNotificationCenter.current().getDeliveredNotifications { ns in
+          let keys = ns.map(\.request.identifier).sorted()
+          DispatchQueue.main.async { self.deliveredKeys = keys }
+        }
+      }
     }
   }
 
