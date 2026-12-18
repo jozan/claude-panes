@@ -41,6 +41,12 @@ else
 fi
 wait $locker
 start_app
+# The store write of that alert was lost in the quit, but the alert is still on screen.
+# A clear for the pane must take it off anyway (found by Johan in B4: a leftover r10 alert).
+in_nc() { dq '.notification_center[]' | grep -qxF "$1"; }
+wait_for 3 in_nc "$S|$P" && note "the alert is still in Notification Center after the restart" || note "the alert is not in Notification Center (the store write made it)"
 clear_key "$S" "$P"
+not_in_nc() { ! in_nc "$1"; }
+wait_for 3 not_in_nc "$S|$P" && pass "a clear takes it off the screen" || fail "it stays on screen after a clear"
 tmux_kill $T
 finish

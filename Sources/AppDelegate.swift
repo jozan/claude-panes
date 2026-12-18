@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var dwellStart: [String: Date] = [:]
   var polling = false
   var inViewState = ""
+  var deliveredKeys: [String] = []  // in Notification Center, for the diagnostics
   var ghosttyAllowed = true
   lazy var focusScript: NSAppleScript? = {
     let s = NSAppleScript(
@@ -399,6 +400,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   func clear(_ key: String, _ reason: String) {
     clearCount[key, default: 0] += 1
     lastClear[key] = reason
+    if alerts[key] == nil {
+      // Not known (a store write lost in a quit): still take its alert off the screen.
+      UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [key])
+      refreshDelivered()
+      return
+    }
     end(key, reason)
   }
 
@@ -528,6 +535,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     store?.run { s in
       let count = await s.count()
       DispatchQueue.main.async { self.historyCount = count }
+    }
+    refreshDelivered()
+  }
+
+  /// What Notification Center holds now, for the diagnostics.
+  func refreshDelivered() {
+    UNUserNotificationCenter.current().getDeliveredNotifications { ns in
+      let keys = ns.map(\.request.identifier).sorted()
+      DispatchQueue.main.async { self.deliveredKeys = keys }
     }
   }
 

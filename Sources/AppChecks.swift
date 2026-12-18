@@ -207,6 +207,8 @@ extension AppDelegate {
       "pending_permissions": pending.map { ["key": $0.key, "tool": $0.value.tool, "keys": $0.value.keys.count] },
       "paused_until": pauseUntil.map { iso.string(from: $0) } ?? "",
       "in_view_state": inViewState,
+      "notification_center": deliveredKeys,
+      "unknown_in_notification_center": deliveredKeys.filter { alerts[$0] == nil },
       "ui": [
         "hidden": NSApp.isHidden,
         "history_window_visible": historyWindow?.isVisible ?? false,
