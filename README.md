@@ -97,8 +97,16 @@ Files:
      { "matcher": "", "hooks": [ { "type": "command",
        "command": "/Users/johan.ruokangas/.claude/hooks/tool-done-pane.sh 2>/dev/null || true",
        "async": true } ] }
+   ],
+   "PostToolUseFailure": [
+     { "matcher": "", "hooks": [ { "type": "command",
+       "command": "/Users/johan.ruokangas/.claude/hooks/tool-done-pane.sh 2>/dev/null || true",
+       "async": true } ] }
    ]
    ```
+
+   `PostToolUseFailure` runs the same hook as `PostToolUse`: a tool call that fails after you
+   approved it is finished too, and fires only `PostToolUseFailure`.
 
    A `PermissionRequest` hook that prints nothing and exits 0 makes no decision, so the prompt
    shows as usual. Other entries for the same events (such as `longrun`) stay as they are.
@@ -147,6 +155,6 @@ minutes pass 60 times faster (snooze, pause), after a restart of the app.
 
 ## Rollback to v1
 
-Quit Claude Panes (menu > Quit), then `git checkout v1.0`, `./build.sh`, `./install-hooks.sh`, remove the `PermissionRequest` and
-`PostToolUse` entries for Claude Panes from `settings.json` (and `async` on Notification if
+Quit Claude Panes (menu > Quit), then `git checkout v1.0`, `./build.sh`, `./install-hooks.sh`, remove the `PermissionRequest`,
+`PostToolUse` and `PostToolUseFailure` entries for Claude Panes from `settings.json` (and `async` on Notification if
 you want), and turn off the login item. The v2 store and log stay unused.

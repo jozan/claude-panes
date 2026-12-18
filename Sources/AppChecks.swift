@@ -4,12 +4,14 @@ import AppKit
 import ServiceManagement
 import UserNotifications
 
-/// The four hooks Claude Code must run, by event.
+/// The hooks Claude Code must run, by event.
 let hookScripts: [(event: String, script: String)] = [
   ("Notification", "notify-pane.sh"),
   ("UserPromptSubmit", "clear-pane.sh"),
   ("PermissionRequest", "permission-pane.sh"),
   ("PostToolUse", "tool-done-pane.sh"),
+  // A tool call that fails after Johan approved it ends with PostToolUseFailure, not PostToolUse.
+  ("PostToolUseFailure", "tool-done-pane.sh"),
 ]
 
 /// The hook entries missing from ~/.claude/settings.json (read only).
@@ -124,7 +126,7 @@ extension AppDelegate {
     c.append(
       Check(
         name: "Hooks", red: !missing.isEmpty,
-        note: missing.isEmpty ? "all four in settings.json" : "missing: " + missing.joined(separator: ", ")))
+        note: missing.isEmpty ? "all five in settings.json" : "missing: " + missing.joined(separator: ", ")))
     c.append(Check(name: "Start at login", red: false, note: loginStatus()))
     c.append(
       Check(
