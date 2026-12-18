@@ -96,8 +96,32 @@ struct RunResult {
   let err: String
 }
 
+/// Reads what is in the pipe now, without waiting for the pipe to close.
+func readWaiting(_ pipe: Pipe) -> String {
+  let fd = pipe.fileHandleForReading.fileDescriptor
+  _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+  var data = Data()
+  var buf = [UInt8](repeating: 0, count: 4096)
+  while true {
+    let n = read(fd, &buf, buf.count)
+    if n <= 0 {
+      break
+    }
+    data.append(buf, count: n)
+  }
+  var s = String(decoding: data, as: UTF8.self)
+  if s.hasSuffix("\n") {
+    s.removeLast()
+  }
+  return s
+}
+
 /// Runs a program with an argv array. No shell is involved. Kills it after `timeout` seconds,
 /// so a stuck tmux can't keep the app running.
+///
+/// It reads the output only after the program has quit, and does not wait for the pipes to
+/// close: a tmux client hands its stdout and stderr to the server, so a stuck server keeps
+/// them open. The output must fit in the pipe (64 KB); tmux output here is far smaller.
 func run(_ path: String, _ args: [String], timeout: Double = 3) -> RunResult {
   let p = Process()
   p.executableURL = URL(fileURLWithPath: path)
@@ -107,33 +131,21 @@ func run(_ path: String, _ args: [String], timeout: Double = 3) -> RunResult {
   let errPipe = Pipe()
   p.standardOutput = outPipe
   p.standardError = errPipe
+  let exited = DispatchSemaphore(value: 0)
+  p.terminationHandler = { _ in exited.signal() }
   do {
     try p.run()
   } catch {
     return RunResult(code: -1, out: "", err: "cannot start: \(error.localizedDescription)")
   }
-  let pid = p.processIdentifier
-  let killer = DispatchWorkItem {
+  if exited.wait(timeout: .now() + timeout) == .timedOut {
     if p.isRunning {
-      kill(pid, SIGKILL)
+      kill(p.processIdentifier, SIGKILL)
     }
+    exited.wait()
+    return RunResult(code: -1, out: "", err: "killed after \(Int(timeout)) s")
   }
-  DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
-  let out = outPipe.fileHandleForReading.readDataToEndOfFile()
-  let err = errPipe.fileHandleForReading.readDataToEndOfFile()
-  p.waitUntilExit()
-  killer.cancel()
-  if p.terminationReason == .uncaughtSignal {
-    return RunResult(code: -1, out: "", err: "killed by signal \(p.terminationStatus) (timeout \(Int(timeout)) s)")
-  }
-  func text(_ d: Data) -> String {
-    var s = String(decoding: d, as: UTF8.self)
-    if s.hasSuffix("\n") {
-      s.removeLast()
-    }
-    return s
-  }
-  return RunResult(code: p.terminationStatus, out: text(out), err: text(err))
+  return RunResult(code: p.terminationStatus, out: readWaiting(outPipe), err: readWaiting(errPipe))
 }
 
 func tmux(_ socket: String, _ args: [String]) -> RunResult {
