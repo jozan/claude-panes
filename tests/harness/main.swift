@@ -237,6 +237,22 @@ func clientRun() {
   report("no arguments", "not v1", v1([]))
   report("--show-history", "not v1", v1(["--show-history"]))
 
+  // R11 (found in B10): a long name or reason never pushes a menu column out of line.
+  let longs: [(String, String?, String, String)] = [
+    ("task-orch-improvements:2.1", nil, "cleared: you typed a prompt", "18:35"),
+    ("a-very-long-claude-name-xx", "12.10", "needs permission: mcp__claude-artifacts__publish_version", "59 min"),
+    ("WWWWWWWWWWWWWWWWWWWWWWWW", "99.99", "waiting for your input", "just now"),
+    ("cp-alpha-claude", "1.0", "waiting for your input", "3 min"),
+  ]
+  for (a, b, c3, r) in longs {
+    let cols = menuColumns(first: a, second: b, third: c3, right: r)
+    let fits = cols.allSatisfy { textWidth($0.0, menuFont()) <= $0.1 }
+    report("R11 menu row fits: \(a.prefix(20))", "ok", fits ? "ok" : "overflow")
+    let tabs = menuRow(first: a, second: b, third: c3, right: r).string.filter { $0 == "\t" }.count
+    report("R11 menu row tabs: \(a.prefix(20))", b == nil ? "2" : "3", "\(tabs)")
+  }
+  report("R11 short text is kept", "cp-alpha-claude", menuColumns(first: "cp-alpha-claude", second: "1.0", third: "x", right: "1 min")[0].0)
+
   // Transcript path and prompt id checks.
   let home = NSHomeDirectory()
   report("transcript path ok", "ok", isTranscriptPath(home + "/.claude/projects/x/y.jsonl") ? "ok" : "refused")

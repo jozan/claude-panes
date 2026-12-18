@@ -95,31 +95,11 @@ extension AppDelegate {
     }
   }
 
-  /// A row with tab stops: left at 0, 170, 225; the time right-aligned at 480.
-  func rowTitle(_ cols: [String], right: String) -> NSAttributedString {
-    let p = NSMutableParagraphStyle()
-    p.tabStops = [
-      NSTextTab(textAlignment: .left, location: 170), NSTextTab(textAlignment: .left, location: 225),
-      NSTextTab(textAlignment: .right, location: 480),
-    ]
-    let font = NSFont.menuFont(ofSize: 0)
-    let s = NSMutableAttributedString(
-      string: cols.joined(separator: "\t") + "\t", attributes: [.paragraphStyle: p, .font: font])
-    s.append(
-      NSAttributedString(
-        string: right,
-        attributes: [
-          .paragraphStyle: p, .foregroundColor: NSColor.secondaryLabelColor,
-          .font: NSFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .regular),
-        ]))
-    return s
-  }
-
   func alertRowTitle(_ a: AlertRecord) -> NSAttributedString {
     if let until = a.snoozedUntil {
-      return rowTitle([String(a.title.prefix(24)), a.place, ""], right: backIn(until))
+      return menuRow(first: String(a.title.prefix(24)), second: a.place, third: "", right: backIn(until))
     }
-    return rowTitle([String(a.title.prefix(24)), a.place, kindText(a)], right: age(a.postedAt))
+    return menuRow(first: String(a.title.prefix(24)), second: a.place, third: kindText(a), right: age(a.postedAt))
   }
 
   var pauseRowTitle: String {
@@ -181,7 +161,8 @@ extension AppDelegate {
     menu.addItem(.sectionHeader(title: "Recent (4 h)"))
     for a in recent.prefix(recentRows) {
       let row = item("", nil)
-      row.attributedTitle = rowTitle([a.where_, "", a.endReason ?? ""], right: clock(a.endedAt ?? Date()))
+      row.attributedTitle = menuRow(
+        first: a.where_, second: nil, third: a.endReason ?? "", right: clock(a.endedAt ?? Date()))
       row.isEnabled = false
       menu.addItem(row)
     }

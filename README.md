@@ -123,7 +123,7 @@ once.
 
 | Test | What |
 |---|---|
-| `tests/harness` parser, client | protocol v1 cases (R3 bad UTF-8, NUL, lone surrogate), cleaning, key hashes (R9), v1 calls |
+| `tests/harness` parser, client | protocol v1 cases (R3 bad UTF-8, NUL, lone surrogate), cleaning, key hashes (R9), v1 calls, menu columns (R11) |
 | `tests/live.sh` | every parser case over the socket, socket abuse (R1 SIGPIPE, R2 bursts, R4 diag), a foreign peer refused |
 | `tests/clear-rules.sh` | names, replace, prompt clears, v1 calls through a second copy |
 | `tests/r5-visible.sh` | the app started by the client is not hidden; the history window shows |
