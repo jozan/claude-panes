@@ -28,7 +28,17 @@ func log(_ text: String) {
     try? fm.moveItem(atPath: logPath, toPath: old)
   }
   let stamp = ISO8601DateFormatter().string(from: Date())
-  let flat = text.replacingOccurrences(of: "\n", with: " | ")
+  // One line, and no control characters (tmux error text goes in here raw).
+  var flat = ""
+  for u in text.unicodeScalars {
+    if u == "\n" {
+      flat += " | "
+    } else if CharacterSet.controlCharacters.contains(u) {
+      flat += "?"
+    } else {
+      flat.unicodeScalars.append(u)
+    }
+  }
   let line = "\(stamp) pid \(getpid()) \(flat)\n"
   let fd = open(logPath, O_WRONLY | O_APPEND | O_CREAT, 0o600)
   if fd < 0 {
@@ -53,13 +63,29 @@ func isValidPane(_ s: String) -> Bool { isPrefixAndDigits(s, "%") }
 func isValidSessionId(_ s: String) -> Bool { isPrefixAndDigits(s, "$") }
 func isValidTty(_ s: String) -> Bool { isPrefixAndDigits(s, "/dev/ttys") }
 
-/// True if `s` is an absolute path to a socket file (not a link to one).
+/// True if `s` is an absolute path to a socket file (not a link to one) that we own, in a
+/// folder that we own and that no one else can write to. A tmux server can make its client
+/// run commands, so we must never talk to a server that someone else could have made.
 func isValidSocket(_ s: String) -> Bool {
   guard s.hasPrefix("/") else {
     return false
   }
-  let type = (try? FileManager.default.attributesOfItem(atPath: s))?[.type] as? FileAttributeType
-  return type == .typeSocket
+  let fm = FileManager.default
+  let uid = Int(getuid())
+  guard let sock = try? fm.attributesOfItem(atPath: s),
+    sock[.type] as? FileAttributeType == .typeSocket,
+    (sock[.ownerAccountID] as? NSNumber)?.intValue == uid
+  else {
+    return false
+  }
+  let folder = (s as NSString).deletingLastPathComponent
+  guard let dir = try? fm.attributesOfItem(atPath: folder),
+    (dir[.ownerAccountID] as? NSNumber)?.intValue == uid,
+    let mode = (dir[.posixPermissions] as? NSNumber)?.intValue
+  else {
+    return false
+  }
+  return mode & 0o022 == 0
 }
 
 // MARK: - Running tmux
@@ -70,8 +96,9 @@ struct RunResult {
   let err: String
 }
 
-/// Runs a program with an argv array. No shell is involved.
-func run(_ path: String, _ args: [String]) -> RunResult {
+/// Runs a program with an argv array. No shell is involved. Kills it after `timeout` seconds,
+/// so a stuck tmux can't keep the app running.
+func run(_ path: String, _ args: [String], timeout: Double = 3) -> RunResult {
   let p = Process()
   p.executableURL = URL(fileURLWithPath: path)
   p.arguments = args
@@ -85,9 +112,20 @@ func run(_ path: String, _ args: [String]) -> RunResult {
   } catch {
     return RunResult(code: -1, out: "", err: "cannot start: \(error.localizedDescription)")
   }
+  let pid = p.processIdentifier
+  let killer = DispatchWorkItem {
+    if p.isRunning {
+      kill(pid, SIGKILL)
+    }
+  }
+  DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
   let out = outPipe.fileHandleForReading.readDataToEndOfFile()
   let err = errPipe.fileHandleForReading.readDataToEndOfFile()
   p.waitUntilExit()
+  killer.cancel()
+  if p.terminationReason == .uncaughtSignal {
+    return RunResult(code: -1, out: "", err: "killed by signal \(p.terminationStatus) (timeout \(Int(timeout)) s)")
+  }
   func text(_ d: Data) -> String {
     var s = String(decoding: d, as: UTF8.self)
     if s.hasSuffix("\n") {
@@ -216,7 +254,8 @@ func notify(socket: String, pane: String, message: String) {
     }
     let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
     center.add(request) { error in
-      log("notify: posted id=\(id) title=\(content.title) subtitle=\(content.subtitle)"
+      // No title here: Claude Code sets the pane title to a summary of the conversation.
+      log("notify: posted id=\(id) subtitle=\(content.subtitle)"
         + (error.map { " error=\($0.localizedDescription)" } ?? ""))
       quit(after: 2, "posted")
     }
@@ -271,7 +310,7 @@ func focusGhostty(tty: String?) {
   if let tty, isValidTty(tty) {
     // tty matched ^/dev/ttys[0-9]+$ just above, so it is safe inside the script source.
     let source = """
-      tell application "Ghostty"
+      tell application id "\(ghosttyBundleId)"
         repeat with t in terminals
           if tty of t is "\(tty)" then
             focus t
