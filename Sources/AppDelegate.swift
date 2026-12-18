@@ -1,0 +1,584 @@
+// The menu bar app: state in memory, requests from the hooks, alerts, and the 1 s tick.
+
+import AppKit
+import ServiceManagement
+import UserNotifications
+
+/// A permission prompt waiting in a pane: the tool and the hashes of its input keys.
+struct PendingPermission {
+  let tool: String
+  let keys: Set<String>
+}
+
+struct Check {
+  let name: String
+  let red: Bool
+  let note: String
+}
+
+// Defaults (plan 1, locked).
+let pauseMinutes = 45.0
+let inViewSeconds = 10.0
+let activeWindowSeconds = 30.0
+let recentHours = 4.0
+let recentRows = 10
+let historyDays = 14.0
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate,
+  UNUserNotificationCenterDelegate
+{
+  let startRequest: Request?
+  let showHistoryAtStart: Bool
+  let startedAt = Date()
+  /// Test-only: minutes pass this many times faster (snooze, pause, ages). Default 1.
+  let timeScale: Double = {
+    let v = UserDefaults.standard.double(forKey: "debugTimeScale")
+    return v > 0 ? v : 1
+  }()
+
+  var store: Store!
+  var server: SocketServer?
+  var serverNote = "not started"
+
+  // State, main thread only.
+  var alerts: [String: AlertRecord] = [:]  // open alerts by key, one per pane
+  var pending: [String: PendingPermission] = [:]  // by key
+  var recent: [AlertRecord] = []  // ended, newest first
+  var clearCount: [String: Int] = [:]  // by key: a slow notify must not bring back a cleared pane
+  var lastClear: [String: String] = [:]  // by key: the reason of the last clear
+  var historyCount = 0
+  var loaded = false
+  var afterLoad: [() -> Void] = []
+
+  // Menu and icon.
+  let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+  let menu = NSMenu()
+  var menuOpen = false
+  var icons: [String: NSImage] = [:]
+  var timeItems: [(item: NSMenuItem, key: String)] = []
+  var pauseItem: NSMenuItem?
+
+  // History window.
+  var historyWindow: NSWindow?
+  let historyModel = HistoryModel()
+
+  // In view.
+  var dwellStart: [String: Date] = [:]
+  var polling = false
+  var inViewState = ""
+  var ghosttyAllowed = true
+  lazy var focusScript: NSAppleScript? = {
+    let s = NSAppleScript(
+      source: """
+        with timeout of 2 seconds
+          tell application id "\(ghosttyId)" to get tty of focused terminal of selected tab of front window
+        end timeout
+        """)
+    var error: NSDictionary?
+    s?.compileAndReturnError(&error)
+    return s
+  }()
+
+  // Checks.
+  var checks: [Check] = []
+  var tmuxVersion = "?"
+  var lastChecks = Date()
+  var lastPrune = Date()
+  var terminating = false
+  var sigterm: DispatchSourceSignal?
+
+  init(startRequest: Request?, showHistory: Bool) {
+    self.startRequest = startRequest
+    self.showHistoryAtStart = showHistory
+  }
+
+  var pauseUntil: Date? {
+    get {
+      let t = UserDefaults.standard.double(forKey: "pauseUntil")
+      return t > 0 ? Date(timeIntervalSince1970: t) : nil
+    }
+    set { UserDefaults.standard.set(newValue?.timeIntervalSince1970 ?? 0, forKey: "pauseUntil") }
+  }
+
+  var isPaused: Bool { (pauseUntil ?? .distantPast) > Date() }
+
+  /// Real seconds for `minutes` of app time.
+  func seconds(minutes: Double) -> Double { minutes * 60 / timeScale }
+
+  // MARK: Start and stop
+
+  func applicationWillFinishLaunching(_ n: Notification) {
+    // Set before launch ends, so a click that started the app reaches us.
+    UNUserNotificationCenter.current().delegate = self
+  }
+
+  func applicationDidFinishLaunching(_ n: Notification) {
+    let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+    log(
+      "app.start",
+      [
+        "version": .s(version), "start_request": .s(startRequest?.op ?? ""),
+        "show_history": .b(showHistoryAtStart), "time_scale": .d(timeScale),
+      ])
+    setUpIcons()
+    setUpMenu()
+    NSApp.mainMenu = makeMainMenu()
+    let category = UNNotificationCategory(
+      identifier: "alert",
+      actions: [UNNotificationAction(identifier: "snooze15", title: "Snooze 15 min", options: [])],
+      intentIdentifiers: [], options: [.customDismissAction])
+    UNUserNotificationCenter.current().setNotificationCategories([category])
+    UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { ok, _ in
+      log("notify.allowed", ["ok": .b(ok)])
+    }
+    store = Store()
+    loadState()
+    startServer()
+    let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+    RunLoop.main.add(t, forMode: .common)
+    // pkill and logout send SIGTERM: finish the store writes first.
+    signal(SIGTERM, SIG_IGN)
+    let src = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    src.setEventHandler { NSApp.terminate(nil) }
+    src.resume()
+    sigterm = src
+    registerLoginItemOnce()
+    runChecks()
+    pruneStore()
+  }
+
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if terminating {
+      return .terminateNow
+    }
+    terminating = true
+    log("app.quit")
+    var replied = false
+    let reply = {
+      if !replied {
+        replied = true
+        NSApp.reply(toApplicationShouldTerminate: true)
+      }
+    }
+    store.flush(reply)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: reply)
+    return .terminateLater
+  }
+
+  private func startServer() {
+    let req = ownDesignatedRequirement()
+    if req == nil {
+      log("socket.no-requirement", level: "error")
+    }
+    let s = SocketServer(
+      path: socketPath, peerRequirement: req,
+      onRequest: { [weak self] r, answer in self?.handle(r, answer: answer) },
+      onResult: { r in
+        log(
+          "conn", ["op": .s(r.op), "outcome": .s(r.outcome), "peer_pid": .i(Int(r.peerPid)), "ms": .i(r.ms)],
+          level: r.outcome == "ok" ? "info" : "warn")
+      })
+    do {
+      try s.start()
+      server = s
+      serverNote = "listening"
+      log("socket.listening")
+    } catch {
+      serverNote = "not listening (\(error))"
+      log("socket.failed", ["error": .s("\(error)")], level: "error")
+    }
+  }
+
+  /// First start only: start at login. If Johan turns it off later, it stays off.
+  private func registerLoginItemOnce() {
+    let key = "loginItemRegisteredOnce"
+    guard !UserDefaults.standard.bool(forKey: key) else {
+      return
+    }
+    do {
+      try SMAppService.mainApp.register()
+      UserDefaults.standard.set(true, forKey: key)
+      log("login.registered")
+    } catch {
+      log("login.register-failed", ["error": .s("\(error)")], level: "error")
+    }
+  }
+
+  // MARK: Loading the state from the store
+
+  private func loadState() {
+    let since = Date().addingTimeInterval(-recentHours * 3600 / timeScale)
+    store.run { s in
+      let open = await s.openRecords()
+      let recent = await s.recent(since: since, limit: 50)
+      let count = await s.count()
+      DispatchQueue.main.async { self.didLoad(open: open, recent: recent, count: count) }
+    }
+    // A locked store must not hold up the hooks: go on without it after 2 s.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+      if !self.loaded {
+        log("store.load-slow", level: "warn")
+        self.finishLoad()
+      }
+    }
+  }
+
+  private func didLoad(open: [AlertRecord], recent loadedRecent: [AlertRecord], count: Int) {
+    historyCount = count
+    let late = loaded
+    for r in open {
+      if alerts[r.key] != nil {
+        // A newer alert for the pane came while the store was slow.
+        var old = r
+        old.delivered = false
+        old.endedAt = Date()
+        old.endReason = "replaced by a newer alert"
+        store.save(old)
+        continue
+      }
+      alerts[r.key] = r
+    }
+    let known = Set(recent.map(\.id))
+    recent = (recent + loadedRecent.filter { !known.contains($0.id) }).sorted { $0.endedAt! > $1.endedAt! }
+    log("store.loaded", ["open": .i(open.count), "recent": .i(loadedRecent.count), "late": .b(late)])
+    if !late {
+      finishLoad()
+    } else {
+      refresh()
+    }
+  }
+
+  private func finishLoad() {
+    loaded = true
+    // Held alerts (a pause that ended while the app was not running) come up now.
+    if !isPaused {
+      for (key, a) in alerts where a.snoozedUntil == nil && !a.delivered {
+        post(key)
+      }
+    }
+    refresh()
+    let waiting = afterLoad
+    afterLoad = []
+    waiting.forEach { $0() }
+    if let r = startRequest {
+      apply(r)
+    }
+    if showHistoryAtStart {
+      showHistory()
+    }
+  }
+
+  /// Runs `f` now, or after the state has loaded.
+  func whenLoaded(_ f: @escaping () -> Void) {
+    if loaded {
+      f()
+    } else {
+      afterLoad.append(f)
+    }
+  }
+
+  // MARK: Requests
+
+  func handle(_ r: Request, answer: @escaping (String?, Data?) -> Void) {
+    switch r {
+    case .ping:
+      answer(nil, nil)
+    case .diag:
+      answer(nil, diagnosticsJSON(pretty: false))
+    default:
+      whenLoaded {
+        self.apply(r)
+        answer(nil, nil)
+      }
+    }
+  }
+
+  func apply(_ r: Request) {
+    switch r {
+    case .ping, .diag:
+      break
+    case .notify(let socket, let pane, let kind, let message):
+      notify(socket: socket, pane: pane, kind: kind, message: message)
+    case .prompt(let socket, let pane):
+      let key = "\(socket)|\(pane)"
+      pending[key] = nil
+      clear(key, "cleared: you typed a prompt")
+    case .permission(let socket, let pane, let tool, let keys):
+      let key = "\(socket)|\(pane)"
+      pending[key] = PendingPermission(tool: tool, keys: Set(keys))
+      log("permission.pending", ["key": .s(key), "tool": .s(tool), "keys": .i(keys.count)])
+      if var a = alerts[key], a.kind == "permission_prompt", a.tool == nil {
+        a.tool = tool
+        alerts[key] = a
+        store.save(a)
+        refresh()
+      }
+    case .toolDone(let socket, let pane, let tool, let keys):
+      let key = "\(socket)|\(pane)"
+      guard let p = pending[key], p.tool == tool, p.keys.isSubset(of: Set(keys)) else {
+        return
+      }
+      pending[key] = nil
+      log("permission.done", ["key": .s(key), "tool": .s(tool)])
+      clear(key, "cleared: you answered (tool done)")
+    }
+  }
+
+  // MARK: Alerts
+
+  func notify(socket: String, pane: String, kind: String, message: String) {
+    let key = socket.isEmpty ? noPaneKey : "\(socket)|\(pane)"
+    let clears = clearCount[key, default: 0]
+    let received = Date()
+    tmuxQueue.async {
+      let names = socket.isEmpty ? nil : lookUpPane(socket: socket, pane: pane)
+      DispatchQueue.main.async {
+        self.addAlert(
+          key: key, socket: socket, pane: pane, kind: kind, message: message, names: names,
+          clearedMeanwhile: self.clearCount[key, default: 0] != clears, received: received)
+      }
+    }
+  }
+
+  private func addAlert(
+    key: String, socket: String, pane: String, kind: String, message: String, names: PaneNames?,
+    clearedMeanwhile: Bool, received: Date
+  ) {
+    var a = AlertRecord(
+      id: UUID(), key: key, socket: socket, pane: pane, sessionId: names?.sessionId ?? "",
+      sessionName: names?.sessionName ?? "", place: names?.place ?? "", title: names?.title ?? "Claude",
+      kind: kind, tool: nil, message: message, postedAt: received, snoozedUntil: nil, snoozeCount: 0,
+      delivered: false, endedAt: nil, endReason: nil)
+    if clearedMeanwhile {
+      // The pane was cleared after this alert came in but before tmux named it.
+      a.endedAt = Date()
+      a.endReason = lastClear[key] ?? "cleared"
+      store.save(a)
+      log("alert.cleared-before-shown", ["key": .s(key), "kind": .s(kind)])
+      return
+    }
+    if var old = alerts[key] {
+      old.delivered = false
+      old.endedAt = Date()
+      old.endReason = "replaced by a newer alert"
+      remember(old)
+      dwellStart[key] = nil
+      log("alert.end", ["key": .s(key), "reason": .s("replaced")])
+    }
+    if kind == "permission_prompt", let p = pending[key] {
+      a.tool = p.tool
+    } else if kind != "permission_prompt" {
+      pending[key] = nil
+    }
+    alerts[key] = a
+    log("alert.new", ["key": .s(key), "kind": .s(kind), "named": .b(names != nil), "paused": .b(isPaused)])
+    if isPaused {
+      store.save(a)
+    } else {
+      post(key)  // saves
+    }
+    refresh()
+  }
+
+  /// Shows the alert. Same request id per pane, so a newer one replaces it on screen.
+  func post(_ key: String) {
+    guard var a = alerts[key] else {
+      return
+    }
+    let c = UNMutableNotificationContent()
+    c.title = a.title
+    c.subtitle = a.sessionName.isEmpty ? "" : "\(a.sessionName):\(a.place)"
+    c.body = a.message.isEmpty ? defaultMessage : a.message
+    c.threadIdentifier = a.sessionName.isEmpty ? noPaneKey : "\(a.socket)|\(a.sessionName)"
+    c.categoryIdentifier = "alert"
+    c.userInfo = ["key": key, "socket": a.socket, "pane": a.pane, "session": a.sessionId]
+    a.delivered = true
+    alerts[key] = a
+    store.save(a)
+    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: c, trigger: nil)) {
+      error in
+      if let error {
+        log("notify.post-failed", ["key": .s(key), "error": .s(error.localizedDescription)], level: "error")
+      } else {
+        log("notify.posted", ["key": .s(key)])
+      }
+    }
+  }
+
+  /// Ends the pane's alert, if one is open (waiting, snoozed or held).
+  func clear(_ key: String, _ reason: String) {
+    clearCount[key, default: 0] += 1
+    lastClear[key] = reason
+    end(key, reason)
+  }
+
+  /// Ends the alert: off the screen, into Recent and the history.
+  func end(_ key: String, _ reason: String) {
+    dwellStart[key] = nil
+    guard var a = alerts[key] else {
+      return
+    }
+    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [key])
+    alerts[key] = nil
+    pending[key] = nil
+    a.delivered = false
+    a.endedAt = Date()
+    a.endReason = reason
+    remember(a)
+    log("alert.end", ["key": .s(key), "reason": .s(reason)])
+    refresh()
+  }
+
+  /// Saves an ended alert and puts it first in Recent.
+  private func remember(_ a: AlertRecord) {
+    store.save(a)
+    recent.insert(a, at: 0)
+    if recent.count > 50 {
+      recent.removeLast(recent.count - 50)
+    }
+  }
+
+  func snooze(_ key: String, minutes: Double) {
+    guard var a = alerts[key] else {
+      return
+    }
+    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [key])
+    a.snoozedUntil = Date().addingTimeInterval(seconds(minutes: minutes))
+    a.snoozeCount += 1
+    a.delivered = false
+    alerts[key] = a
+    store.save(a)
+    log("alert.snooze", ["key": .s(key), "min": .d(minutes)])
+    refresh()
+  }
+
+  func pause() {
+    pauseUntil = Date().addingTimeInterval(seconds(minutes: pauseMinutes))
+    log("pause.start", ["min": .d(pauseMinutes)])
+    refresh()
+  }
+
+  func resume(_ why: String) {
+    pauseUntil = nil
+    log("pause.end", ["why": .s(why)])
+    for (key, a) in alerts where a.snoozedUntil == nil && !a.delivered {
+      post(key)
+    }
+    refresh()
+  }
+
+  func jump(_ key: String, _ reason: String) {
+    guard let a = alerts[key] else {
+      return
+    }
+    end(key, reason)
+    jumpTo(socket: a.socket, pane: a.pane, session: a.sessionId, why: reason)
+  }
+
+  // MARK: Tick, every second
+
+  func tick() {
+    let now = Date()
+    if let p = pauseUntil, p <= now {
+      resume("time")
+    }
+    for (key, var a) in alerts {
+      guard let s = a.snoozedUntil, s <= now else {
+        continue
+      }
+      a.snoozedUntil = nil
+      alerts[key] = a
+      log("snooze.end", ["key": .s(key), "paused": .b(isPaused)])
+      if isPaused {
+        store.save(a)
+      } else {
+        post(key)
+      }
+      refresh()
+    }
+    let cutoff = now.addingTimeInterval(-recentHours * 3600 / timeScale)
+    if let last = recent.last, let t = last.endedAt, t < cutoff {
+      recent.removeAll { ($0.endedAt ?? now) < cutoff }
+      if menuOpen {
+        rebuildMenu()
+      }
+    }
+    pollInView()
+    if menuOpen {
+      updateMenuTimes()
+    }
+    if now.timeIntervalSince(lastChecks) >= 600 {
+      runChecks()
+    }
+    if now.timeIntervalSince(lastPrune) >= 3600 {
+      pruneStore()
+    }
+  }
+
+  func pruneStore() {
+    lastPrune = Date()
+    let cutoff = Date().addingTimeInterval(-historyDays * 86400)
+    store.run { s in
+      let removed = await s.prune(before: cutoff)
+      let count = await s.count()
+      log("store.prune", ["removed": .i(removed), "count": .i(count)])
+      DispatchQueue.main.async { self.historyCount = count }
+    }
+  }
+
+  /// After a change: icon, count, the open menu, the open history window.
+  func refresh() {
+    updateStatusItem()
+    if menuOpen {
+      rebuildMenu()
+    }
+    if historyWindow?.isVisible == true {
+      reloadHistory()
+    }
+    store?.run { s in
+      let count = await s.count()
+      DispatchQueue.main.async { self.historyCount = count }
+    }
+  }
+
+  // MARK: Notification responses
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+    withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    done([.banner, .list])
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+    withCompletionHandler done: @escaping () -> Void
+  ) {
+    let info = response.notification.request.content.userInfo
+    let key = response.notification.request.identifier
+    let action = response.actionIdentifier
+    DispatchQueue.main.async {
+      self.whenLoaded {
+        log("notify.response", ["key": .s(key), "action": .s(action)])
+        switch action {
+        case UNNotificationDefaultActionIdentifier:
+          if self.alerts[key] != nil {
+            self.jump(key, "clicked the alert")
+          } else {
+            // Not in memory (a lost store): jump anyway, as v1 did.
+            jumpTo(
+              socket: info["socket"] as? String ?? "", pane: info["pane"] as? String ?? "",
+              session: info["session"] as? String ?? "", why: "clicked the alert")
+          }
+        case "snooze15":
+          self.snooze(key, minutes: 15)
+        case UNNotificationDismissActionIdentifier:
+          self.end(key, "dismissed the alert")
+        default:
+          break
+        }
+        done()
+      }
+    }
+  }
+}
