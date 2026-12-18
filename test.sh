@@ -8,9 +8,9 @@ cd "$(dirname "$0")"
 failed=()
 
 ./tests/build-harness.sh || exit 1
-for mode in parser client; do
-  if ./build/harness "$mode" | grep -v '^PASS'; then :; fi
-  ./build/harness "$mode" >/dev/null || failed+=("harness $mode")
+for mode in parser client server; do
+  ./build/harness "$mode" >"build/harness-$mode.txt" || failed+=("harness $mode")
+  grep -v '^PASS' "build/harness-$mode.txt"
 done
 
 if [ "${1:-}" == "--offline" ]; then

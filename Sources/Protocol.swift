@@ -37,6 +37,14 @@ enum Request: Equatable {
   case toolDone(socket: String, pane: String, tool: String, keys: [String])
   case diag
 
+  /// Answered as soon as the frame parses, before the work (all but ping and diag).
+  var answeredOnReceipt: Bool {
+    switch self {
+    case .ping, .diag: return false
+    default: return true
+    }
+  }
+
   /// The op name, for the log.
   var op: String {
     switch self {

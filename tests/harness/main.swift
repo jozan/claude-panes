@@ -4,6 +4,7 @@
 //   harness live <socket>         the parser cases plus socket abuse, against the running app
 //   harness pingloop <socket> <s> pings for <s> seconds; prints the slowest
 //   harness send <socket> <json>  sends one request; prints the answer
+//   harness server                a server in the harness with a blocked main thread (R13)
 // Every case has its expected result. Prints one line per case and a total. Exit 1 on a fail.
 
 import Foundation
@@ -488,6 +489,52 @@ func liveRun(_ path: String) {
   report("app alive at the end", "ok", alive(path) ? "ok" : "dead")
 }
 
+/// R13 (found in B15): a hook message is answered while the main thread is blocked. A server in
+/// this process; its handler blocks the main thread for 4 s on the first notify.
+func blockedMainRun() {
+  print("== server with a blocked main thread")
+  let path = NSTemporaryDirectory() + "cp-r13-\(getpid()).sock"
+  var blocked = false
+  let server = SocketServer(
+    path: path, peerRequirement: ownDesignatedRequirement(),
+    onRequest: { r, answer in
+      if case .notify = r, !blocked {
+        blocked = true
+        Thread.sleep(forTimeInterval: 4)
+      }
+      answer(nil, nil)
+    }, onResult: { _ in })
+  do {
+    try server.start()
+  } catch {
+    report("R13 server starts", "ok", "\(error)")
+    return
+  }
+  let notify = makeFrame(.notify(socket: sock, pane: "%1", kind: "idle_prompt", message: "m"))!
+  let prompt = makeFrame(.prompt(socket: sock, pane: "%1"))!
+  Thread.detachNewThread {
+    var t = Date()
+    let a = answerCode(exchange(path, notify))
+    let ms1 = Int(Date().timeIntervalSince(t) * 1000)
+    usleep(200_000)  // the main thread is blocked now
+    t = Date()
+    let b = answerCode(exchange(path, prompt))
+    let ms2 = Int(Date().timeIntervalSince(t) * 1000)
+    t = Date()
+    let c = answerCode(exchange(path, pingFrame))
+    let ms3 = Int(Date().timeIntervalSince(t) * 1000)
+    DispatchQueue.main.async {
+      report("R13 notify answered at once", "ok", a == "ok" && ms1 < 500 ? "ok" : "\(a) \(ms1) ms")
+      report("R13 prompt answered while main is blocked", "ok", b == "ok" && ms2 < 500 ? "ok" : "\(b) \(ms2) ms")
+      report("R13 ping waits for the main thread", "waited", ms3 > 2000 ? "waited" : "\(c) \(ms3) ms")
+      unlink(path)
+      print("== \(fails == 0 ? "all passed" : "\(fails) failed")")
+      exit(fails == 0 ? 0 : 1)
+    }
+  }
+  RunLoop.main.run()
+}
+
 /// Pings for `seconds`; prints the count, the slowest and the failures. Used by R6.
 func pingLoop(_ path: String, _ seconds: Double) {
   var worst = 0.0
@@ -511,6 +558,8 @@ if a.count >= 2 && a[1] == "parser" {
   parserRun()
 } else if a.count >= 2 && a[1] == "client" {
   clientRun()
+} else if a.count >= 2 && a[1] == "server" {
+  blockedMainRun()
 } else if a.count >= 3 && a[1] == "live" {
   liveRun(a[2])
 } else if a.count >= 4 && a[1] == "send" {

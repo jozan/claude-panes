@@ -225,8 +225,18 @@ final class SocketServer {
         self.reply(fd, e.rawValue)
         src.cancel()
         done("", e.rawValue)
+      case .success(let req) where req.answeredOnReceipt:
+        // Answer now; the work runs on the main queue after, in arrival order. A hook must never
+        // wait on the main thread (found in B15: a first Apple Event blocked it for 4.8 s,
+        // longer than the client waits).
+        self.reply(fd, nil)
+        src.cancel()
+        done(req.op, "ok")
+        DispatchQueue.main.async {
+          self.onRequest(req) { _, _ in }
+        }
       case .success(let req):
-        // Act on the main queue, then answer. The client waits for the answer.
+        // ping and diag: act on the main queue, then answer, so they show whether it is free.
         DispatchQueue.main.async {
           self.onRequest(req) { err, data in
             self.queue.async {
