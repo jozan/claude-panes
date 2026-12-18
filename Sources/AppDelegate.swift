@@ -84,7 +84,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var tmuxVersion = "?"
   var lastChecks = Date()
   var lastPrune = Date()
-  var terminating = false
   var sigterm: DispatchSourceSignal?
 
   init(startRequest: Request?, showHistory: Bool) {
@@ -148,21 +147,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    if terminating {
-      return .terminateNow
-    }
-    terminating = true
-    log("app.quit")
-    var replied = false
-    let reply = {
-      if !replied {
-        replied = true
-        NSApp.reply(toApplicationShouldTerminate: true)
-      }
-    }
-    store.flush(reply)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: reply)
-    return .terminateLater
+    // Wait here, at most 1.5 s, for the store writes to finish. Not .terminateLater: a quit from
+    // the SIGTERM handler runs inside a main-queue block, and the reply would wait for main-queue
+    // blocks that can never run (the app hung on quit, found by r5-visible).
+    let done = store.flushSync(timeout: 1.5)
+    log("app.quit", ["store_flushed": .b(done)])
+    return .terminateNow
   }
 
   private func startServer() {

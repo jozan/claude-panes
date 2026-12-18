@@ -39,11 +39,13 @@ codesign --verify --strict -R "=certificate leaf[subject.CN] = \"$cert_name\"" "
 
 # Quit the running copy (v1 or v2) before replacing it. Send it nothing: SIGTERM only.
 binary="$dest/Contents/MacOS/claude-panes"
+# A copy that does not quit in 3 s gets SIGKILL.
 if pkill -TERM -f "^$binary" 2>/dev/null; then
   for _ in $(seq 1 30); do
     pgrep -f "^$binary" >/dev/null || break
     sleep 0.1
   done
+  pkill -KILL -f "^$binary" 2>/dev/null || true
 fi
 
 mkdir -p "$HOME/Applications"

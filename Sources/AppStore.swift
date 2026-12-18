@@ -216,8 +216,11 @@ final class Store {
     run { await $0.upsert(r) }
   }
 
-  /// Calls `done` on the main thread after all earlier work.
-  func flush(_ done: @escaping () -> Void) {
-    run { _ in DispatchQueue.main.async(execute: done) }
+  /// Waits until all earlier work is done, or `timeout` seconds. True if it finished.
+  /// Blocks the caller: only for quitting.
+  func flushSync(timeout: Double) -> Bool {
+    let sem = DispatchSemaphore(value: 0)
+    run { _ in sem.signal() }
+    return sem.wait(timeout: .now() + timeout) == .success
   }
 }
