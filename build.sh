@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds Claude Panes, signs it, and installs it to ~/Applications.
+# Builds Claude Panes, signs it, and installs it to ~/Applications. Then starts it.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -19,9 +19,11 @@ fi
 rm -rf build
 mkdir -p build "$app/Contents/MacOS" "$app/Contents/Resources"
 
-swiftc -swift-version 5 -O -target arm64-apple-macos14 -o build/claude-panes Sources/main.swift
+# Top-level code only in main.swift.
+swiftc -swift-version 5 -O -target arm64-apple-macos14 -o build/claude-panes Sources/*.swift
 cp build/claude-panes "$app/Contents/MacOS/claude-panes"
 cp Info.plist "$app/Contents/Info.plist"
+cp Resources/menubar-*.svg "$app/Contents/Resources/"
 
 iconset=build/AppIcon.iconset
 mkdir -p "$iconset"
@@ -35,10 +37,22 @@ iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
 codesign --force -s "$identity" "$app"
 codesign --verify --strict -R "=certificate leaf[subject.CN] = \"$cert_name\"" "$app"
 
+# Quit the running copy (v1 or v2) before replacing it. Send it nothing: SIGTERM only.
+binary="$dest/Contents/MacOS/claude-panes"
+if pkill -TERM -f "^$binary" 2>/dev/null; then
+  for _ in $(seq 1 30); do
+    pgrep -f "^$binary" >/dev/null || break
+    sleep 0.1
+  done
+fi
+
 mkdir -p "$HOME/Applications"
 rm -rf "$dest"
 ditto "$app" "$dest"
 "$lsregister" -f "$dest"
 
-echo "Installed $dest"
+# Start it in the background. Never with -j: an app started hidden shows no window.
+open -g "$dest"
+
+echo "Installed and started $dest"
 codesign -dvv "$dest" 2>&1 | grep -E "^(Identifier|Authority)=" | head -2
