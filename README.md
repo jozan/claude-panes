@@ -50,11 +50,10 @@ message text. Past 1 MB it moves to `claude-panes.log.1` and starts again.
    The icon must be in the very first build. Notification Center keeps the icon it saw
    first.
 
-2. Send one test notification from a tmux pane:
+2. Send one test notification. Run this in a tmux pane, in the repo folder:
 
    ```sh
-   open -g -n "$HOME/Applications/Claude Panes.app" --args \
-     --notify --socket "${TMUX%%,*}" --pane "$TMUX_PANE" --message "Test from Claude Panes"
+   echo '{"message":"Test from Claude Panes"}' | ./hooks/notify-pane.sh
    ```
 
    macOS asks whether Claude Panes may send notifications. Click **Allow**.
@@ -62,7 +61,8 @@ message text. Past 1 MB it moves to `claude-panes.log.1` and starts again.
 3. System Settings > Notifications > Claude Panes: set the style to **Persistent**.
    Wait a few seconds before the next test; the change takes a moment.
 
-4. Send the test again from another pane, go back to this pane, and click the alert.
+4. Send the test again from another pane (also in the repo folder), go back to this pane,
+   and click the alert.
    macOS asks whether Claude Panes may control Ghostty. Click **OK**.
 
 5. Install the hooks:
@@ -100,7 +100,9 @@ Run `./build.sh` again. Permissions stay: notifications are kept per bundle id, 
 "control Ghostty" survives a rebuild with the same certificate.
 
 The certificate ends 2027-07-21. Renew it in Xcode (personal account) before that, and run
-`./build.sh` again. A new certificate may ask "control Ghostty" once more.
+`./build.sh` again. Before that build, delete the old certificate in Keychain Access, and if
+the ID in parentheses changed, update `cert_name` in `build.sh`. A new certificate may ask
+"control Ghostty" once more.
 
 After a macOS update, run tests B1 and B2 once.
 
