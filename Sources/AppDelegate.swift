@@ -55,6 +55,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var lastClear: [String: String] = [:]  // by key: the reason of the last clear
   var historyCount = 0
   var loaded = false
+  var storeLoaded = false  // the store's state has come (late or not)
+  /// Responses to alerts the app did not know yet, because the store was slow: by key, the
+  /// alert's id and the action. The late load applies them, or the alert comes back.
+  var earlyResponses: [String: (id: String?, action: String)] = [:]
   var afterLoad: [() -> Void] = []
 
   // Menu and icon.
@@ -73,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   var dwellStart: [String: Date] = [:]
   var polling = false
   var inViewState = ""
+  var tmuxRest = SocketRest(seconds: 60)  // in view leaves a hung tmux server alone this long
   var deliveredKeys: [String] = []  // in Notification Center, for the diagnostics
   var ghosttyAllowed = true
   lazy var focusScript: NSAppleScript? = {
@@ -234,8 +239,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
   private func didLoad(open: [AlertRecord], recent loadedRecent: [AlertRecord], count: Int) {
     historyCount = count
     let late = loaded
+    storeLoaded = true
     var held: [String] = []
-    for r in open {
+    // Two open alerts for one pane (after a crash): the newest one counts.
+    let (newest, older) = newestPerKey(open, key: { $0.key }, date: { $0.postedAt })
+    for r in older {
+      var old = r
+      old.delivered = false
+      old.endedAt = Date()
+      old.endReason = "replaced by a newer alert"
+      remember(old)
+    }
+    for r in newest {
       if let newer = alerts[r.key] {
         // A newer alert for the pane came while the store was slow.
         var old = r
@@ -248,6 +263,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
           // there: take it off, as addAlert does.
           UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [r.key])
         }
+        continue
+      }
+      if late, let e = earlyResponses[r.key], isSameAlert(open: r.id, sent: e.id) {
+        // Johan clicked, closed or snoozed it while the store was slow (macOS took it off the
+        // screen then). Apply that now, or it comes back as waiting.
+        earlyResponses[r.key] = nil
+        var old = r
+        old.delivered = false
+        if e.action == "snooze15" {
+          old.snoozedUntil = Date().addingTimeInterval(seconds(minutes: 15))
+          old.snoozeCount += 1
+          alerts[r.key] = old
+          store.save(old)
+          log("alert.snooze", ["key": .s(r.key), "min": .d(15), "late": .b(true)])
+          continue
+        }
+        old.endedAt = Date()
+        old.endReason = e.action == UNNotificationDismissActionIdentifier ? "dismissed the alert" : "clicked the alert"
+        remember(old)
+        log("alert.end", ["key": .s(r.key), "reason": .s(old.endReason ?? ""), "late": .b(true)])
         continue
       }
       if late, clearCount[r.key, default: 0] > 0 {
@@ -643,6 +678,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // old one must not end or snooze the new one.
         let same = self.alerts[key].map { isSameAlert(open: $0.id, sent: sentId) } ?? false
         log("notify.response", ["key": .s(key), "action": .s(action), "same": .b(same)])
+        if self.alerts[key] == nil && !self.storeLoaded {
+          // The store is slow and this alert is not known yet: keep the response for the load.
+          self.earlyResponses[key] = (sentId, action)
+        }
         switch action {
         case UNNotificationDefaultActionIdentifier:
           if same {

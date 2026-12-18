@@ -208,6 +208,19 @@ func clientRun() {
   let fitMs = Date().timeIntervalSince(t0) * 1000
   report("R18 a 60 KB name fits in under 50 ms", "ok", fitMs < 50 && fitted[0].0.count < 100 ? "ok" : String(format: "%.0f ms", fitMs))
 
+  // Two open alerts for one pane in the store: the newest one counts (closing item 6).
+  let t0d = Date(timeIntervalSince1970: 1000)
+  let recs: [(String, Date, String)] = [("p1", t0d, "old"), ("p2", t0d, "only"), ("p1", t0d.addingTimeInterval(5), "new")]
+  let (keep, drop) = newestPerKey(recs, key: { $0.0 }, date: { $0.1 })
+  report("newest open alert per pane is kept", "only,new", keep.map(\.2).joined(separator: ","))
+  report("the older one is ended", "old", drop.map(\.2).joined(separator: ","))
+  // A hung tmux server rests for a minute (closing item 4).
+  var rest = SocketRest(seconds: 60)
+  rest.failed("/s", at: t0d)
+  report("a socket rests after a timeout", "true,true,false",
+    "\(rest.isResting("/s", at: t0d)),\(rest.isResting("/s", at: t0d.addingTimeInterval(59))),\(rest.isResting("/s", at: t0d.addingTimeInterval(61)))")
+  report("other sockets don't rest", "false", "\(rest.isResting("/other", at: t0d))")
+
   // R17 (audit finding 4): no crash on numbers JSON can't hold.
   report("R17 hashes of -1e400 (read as -inf)", "1", "\(toolKeyHashes(jsonObject(#"{"a":-1e400}"#)).count)")
   report("R17 log value inf is text", "inf", (LogValue.d(.infinity).json as? String) ?? "number")

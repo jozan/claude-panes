@@ -13,4 +13,13 @@ check "Signature check green in the app" false "$(dq '.checks[] | select(.name =
 check "no raw error text logged by the store" 0 "$(grep -c 'String(describing: error)' Sources/AppStore.swift)"
 check "hook commands in the README silence stdout too" 0 "$(grep -c ' 2>/dev/null || true' README.md)"
 check "session names capped at 64 characters" 1 "$(grep -c '#{=64:session_name}' Sources/AppTmux.swift)"
+# build.sh stops the app, never a hook client that may be sending (closing item 7).
+binary="$BIN"
+eval "$(grep '^app_pattern=' build.sh)"
+for cmd in "$BIN" "$BIN --show-history" "$BIN --notify --socket /s --pane %1 --message m"; do
+  echo "$cmd" | grep -qE "$app_pattern" && pass "build.sh stops: ${cmd#"$BIN"}" || fail "build.sh misses the app: ${cmd#"$BIN"}"
+done
+for cmd in "$BIN hook notify" "$BIN hook tool-done"; do
+  echo "$cmd" | grep -qE "$app_pattern" && fail "build.sh would stop a hook client: ${cmd#"$BIN"}" || pass "build.sh leaves alone: ${cmd#"$BIN"}"
+done
 finish

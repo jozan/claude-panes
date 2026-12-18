@@ -26,6 +26,40 @@ var appBundlePath: String? {
   return p.hasSuffix(".app") ? p : nil
 }
 
+/// Splits `items` into the newest one per key and all older ones (both oldest first). The store
+/// can hold two open alerts for one pane after a crash; the newest one is the real one.
+func newestPerKey<T>(_ items: [T], key: (T) -> String, date: (T) -> Date) -> (newest: [T], older: [T]) {
+  var best: [String: T] = [:]
+  var older: [T] = []
+  for item in items.sorted(by: { date($0) < date($1) }) {
+    if let prev = best[key(item)] {
+      older.append(prev)
+    }
+    best[key(item)] = item
+  }
+  return (best.values.sorted { date($0) < date($1) }, older)
+}
+
+/// tmux sockets whose server did not answer in time. In view leaves such a socket alone for a
+/// while, so one hung server can't hold the tmux queue every second (names for new alerts
+/// would wait behind it).
+struct SocketRest {
+  let seconds: Double
+  private var until: [String: Date] = [:]
+
+  init(seconds: Double) {
+    self.seconds = seconds
+  }
+
+  mutating func failed(_ socket: String, at now: Date = Date()) {
+    until[socket] = now.addingTimeInterval(seconds)
+  }
+
+  func isResting(_ socket: String, at now: Date = Date()) -> Bool {
+    (until[socket] ?? .distantPast) > now
+  }
+}
+
 /// True if a response to an alert shown with record id `sent` is for the pane's open alert
 /// `open`, not for an older one it replaced. No id: shown by an older build, so it is.
 func isSameAlert(open: UUID, sent: String?) -> Bool {

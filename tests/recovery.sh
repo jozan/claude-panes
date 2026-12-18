@@ -50,7 +50,7 @@ check "the first copy keeps running" "$pid" "$(app_pid)"
 
 # --- hung tmux server: killed after 3 s, the app answers meanwhile ---------------------------
 H="$HUNG_DIR/hung"
-python3 -I "$ROOT/tests/fake-tmux.py" "$H" 9 &
+python3 -I "$ROOT/tests/fake-tmux.py" "$H" 20 &
 faker=$!
 sleep 0.5
 before=$(log_lines)
@@ -62,6 +62,16 @@ python3 -I -c "import sys; sys.exit(0 if float('$worst') < 100 else 1)" && pass 
 tail -n +"$((before + 1))" "$LOG" | grep -q '"ev":"run.killed"' && pass "the hung tmux call was killed after 3 s" || fail "no kill logged"
 wait_for 3 is_open "$H|%1"
 check "the alert still came (no names: Claude)" idle_prompt "$(alert_field "$H|%1" kind)"
+# Closing item 4: while the alert waits and in view is armed, the hung server rests after one
+# timed-out poll, instead of holding the tmux queue every second.
+sleep 9
+since_hung=$(tail -n +"$((before + 1))" "$LOG")
+kills=$(echo "$since_hung" | grep -c '"ev":"run.killed"')
+if echo "$since_hung" | grep -q '"ev":"inview.rest"'; then
+  [ "$kills" -le 2 ] && pass "in view rests the hung server ($kills timeouts in 13 s)" || fail "in view kept asking the hung server ($kills timeouts)"
+else
+  note "in view was not armed (no input in Ghostty), so the rest was not needed ($kills timeouts)"
+fi
 # While the alert waits, in view may poll the hung server (each call killed at 3 s). Clear it
 # first; then no tmux call on that socket may be left.
 clear_key "$H" "%1"

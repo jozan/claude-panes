@@ -27,13 +27,22 @@ extension AppDelegate {
         state: "front=\(front) locked=\(locked) active=\(idle < activeWindowSeconds) ghostty_ok=\(ghosttyAllowed)")
       return
     }
-    // 2. On the tmux queue: which pane each client shows.
+    // 2. On the tmux queue: which pane each client shows. A server that did not answer in
+    // time rests for a minute.
+    let sockets = Set(watched.map(\.socket)).filter { !tmuxRest.isResting($0) }
+    guard !sockets.isEmpty else {
+      cancelAllDwell(state: "tmux servers resting")
+      return
+    }
     polling = true
-    let sockets = Set(watched.map(\.socket))
     tmuxQueue.async {
       var shown: [String: [String: String]] = [:]  // socket -> client tty -> pane
+      var failed: [String] = []
       for s in sockets where isValidSocket(s) {
         let r = tmux(s, ["list-clients", "-F", "#{client_tty}\t#{pane_id}"])
+        if r.code == -1 && r.err.hasPrefix("killed") {
+          failed.append(s)
+        }
         for line in r.out.split(separator: "\n") {
           let f = line.split(separator: "\t").map(String.init)
           if f.count == 2, isTty(f[0]), isPaneId(f[1]) {
@@ -41,7 +50,13 @@ extension AppDelegate {
           }
         }
       }
-      DispatchQueue.main.async { self.finishInView(shown) }
+      DispatchQueue.main.async {
+        for s in failed {
+          self.tmuxRest.failed(s)
+          log("inview.rest", ["socket": .s(s), "s": .d(self.tmuxRest.seconds)], level: "warn")
+        }
+        self.finishInView(shown)
+      }
     }
   }
 

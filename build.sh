@@ -40,14 +40,17 @@ codesign --force -s "$identity" "$app"
 codesign --verify --strict -R "=anchor apple generic and certificate leaf[subject.CN] = \"$cert_name\" and certificate leaf[subject.OU] = \"$team_id\"" "$app"
 
 # Quit the running copy (v1 or v2) before replacing it. Send it nothing: SIGTERM only.
+# Only the app: no arguments, or flags (--show-history, v1's --notify/--clear). Never a hook
+# client (`claude-panes hook ...`), which may be sending a message right now.
 binary="$dest/Contents/MacOS/claude-panes"
+app_pattern="^$binary( --.*)?\$"
 # A copy that does not quit in 3 s gets SIGKILL.
-if pkill -TERM -f "^$binary" 2>/dev/null; then
+if pkill -TERM -f "$app_pattern" 2>/dev/null; then
   for _ in $(seq 1 30); do
-    pgrep -f "^$binary" >/dev/null || break
+    pgrep -f "$app_pattern" >/dev/null || break
     sleep 0.1
   done
-  pkill -KILL -f "^$binary" 2>/dev/null || true
+  pkill -KILL -f "$app_pattern" 2>/dev/null || true
 fi
 
 mkdir -p "$HOME/Applications"

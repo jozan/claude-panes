@@ -151,8 +151,8 @@ restart the app, and open the history window once.
 | `tests/r19-socket-link.sh` | a tmux socket reached through a linked folder is not used |
 | `tests/r20-late-load.sh` | a store that loads late: a pane cleared meanwhile stays cleared, a held alert shows, a replaced one goes to Recent |
 | `tests/r21-v1-cold-start.sh` | v1 hooks start the app with `--notify`; a `--clear` from a second copy during the load still clears it |
-| `tests/recovery.sh` | kill -9 and a stale socket, second copy, hung tmux, corrupt store |
-| `tests/static.sh` | the signing requirement (Apple anchor, team ID), hook commands, name caps, no raw store errors in the log |
+| `tests/recovery.sh` | kill -9 and a stale socket, second copy, hung tmux (in view rests it), corrupt store |
+| `tests/static.sh` | the signing requirement (Apple anchor, team ID), hook commands, name caps, no raw store errors in the log, build.sh stops only the app |
 | `tests/no-text.sh` | no message text or titles in the log or diagnostics |
 
 Rule: every bug a test finds gets a test here that stays.
