@@ -215,7 +215,7 @@ struct PaneNames {
 func lookUpPane(socket: String, pane: String) -> PaneNames? {
   // One field per line. Session names and pane titles can't hold a newline; the pane title
   // comes last, so it may hold anything else.
-  let format = "#{session_id}\n#{session_name}\n#{window_index}.#{pane_index}\n#{pane_title}"
+  let format = "#{session_id}\n#{session_name}\n#{window_index}.#{pane_index}\n#{=200:pane_title}"
   let r = tmux(socket, ["display-message", "-p", "-t", pane, format])
   log("notify: tmux display -t \(pane) \(describe(r))")
   guard r.code == 0 else {
